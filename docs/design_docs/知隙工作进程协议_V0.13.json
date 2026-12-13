@@ -1,0 +1,586 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "知隙本机工作进程单行消息 1.0",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "hello"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "ready"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "releaseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actualBackend": {
+          "type": "string",
+          "minLength": 1
+        },
+        "warmupPassed": {
+          "const": true
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "releaseId",
+        "actualBackend",
+        "warmupPassed"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "heartbeat"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tickMs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "tickMs"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "run"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reservationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "remainingMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "releaseId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "payload": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "const": "transcribe"
+                },
+                "sessionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "draftId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "questionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "recordingId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "transcriptionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "inputVersion": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "audioRef": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "termSetRef": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "operation",
+                "sessionId",
+                "draftId",
+                "questionId",
+                "recordingId",
+                "transcriptionId",
+                "inputVersion",
+                "audioRef"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "const": "parse"
+                },
+                "revisionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sourceRef": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "rangeRef": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "operation",
+                "revisionId",
+                "sourceRef",
+                "rangeRef"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "const": "embed"
+                },
+                "revisionId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "batchRef": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "configHash": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "operation",
+                "revisionId",
+                "batchRef",
+                "configHash"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "taskId",
+        "reservationId",
+        "sequence",
+        "remainingMs",
+        "releaseId",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "progress"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reservationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stage": {
+          "type": "string",
+          "minLength": 1
+        },
+        "completed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "taskId",
+        "reservationId",
+        "sequence",
+        "stage",
+        "completed"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "result"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reservationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "resultRef": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "taskId",
+        "reservationId",
+        "sequence",
+        "resultRef",
+        "digest"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "error"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reservationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "taskId",
+        "reservationId",
+        "sequence",
+        "code",
+        "retryable"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "cancel"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reservationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "taskId",
+        "reservationId",
+        "sequence",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "shutdown"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "CANCEL_ACCEPTED"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reservationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "taskId",
+        "reservationId",
+        "sequence"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "COMPUTE_STOPPED"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reservationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "taskId",
+        "reservationId",
+        "sequence"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "1.0"
+        },
+        "type": {
+          "const": "WORKSPACE_RELEASED"
+        },
+        "workerInstanceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reservationId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "type",
+        "workerInstanceId",
+        "taskId",
+        "reservationId",
+        "sequence"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "examples": [
+    {
+      "protocolVersion": "1.0",
+      "type": "run",
+      "workerInstanceId": "worker-03",
+      "taskId": "task-1024",
+      "reservationId": "slot-71",
+      "sequence": 1,
+      "remainingMs": 12000,
+      "releaseId": "asr1",
+      "payload": {
+        "operation": "transcribe",
+        "sessionId": "S1",
+        "draftId": "D2",
+        "questionId": "Q2",
+        "recordingId": "M3",
+        "transcriptionId": "X2",
+        "inputVersion": 5,
+        "audioRef": "audio-001"
+      }
+    }
+  ]
+}
