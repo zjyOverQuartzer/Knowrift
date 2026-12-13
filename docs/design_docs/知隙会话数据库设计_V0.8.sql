@@ -1,0 +1,562 @@
+-- 知隙详细设计 V0.8 附件。仅用于空白、隔离的 SQLite 设计验证库。
+-- 标识为 TEXT，时间及耗时单位为毫秒。sid 在库内全局唯一。
+PRAGMA foreign_keys = ON;
+PRAGMA recursive_triggers = ON;
+BEGIN;
+CREATE TABLE project (
+  project_id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL
+);
+CREATE TABLE session (
+  sid TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES project,
+  mode TEXT NOT NULL CHECK(mode IN ('DAILY','INTERVIEW')),
+  topic TEXT NOT NULL, head_save_id TEXT,
+  UNIQUE(project_id,sid),
+  FOREIGN KEY(sid,head_save_id) REFERENCES savepoint_record(sid,save_id)
+);
+CREATE INDEX ix_session_project ON session(project_id,topic);
+CREATE TABLE draft (
+  sid TEXT NOT NULL REFERENCES session, did TEXT NOT NULL, base_save_id TEXT,
+  state TEXT NOT NULL CHECK(state IN ('ACTIVE','SAVED','DISCARDED')),
+  cv INTEGER NOT NULL CHECK(cv>=0), cp INTEGER NOT NULL CHECK(cp>=0),
+  elapsed_ms INTEGER NOT NULL CHECK(elapsed_ms>=0), position_json TEXT NOT NULL,
+  PRIMARY KEY(sid,did),
+  FOREIGN KEY(sid,base_save_id) REFERENCES savepoint_record(sid,save_id)
+);
+CREATE UNIQUE INDEX uq_active_draft ON draft(sid) WHERE state='ACTIVE';
+CREATE TABLE savepoint_record (
+  sid TEXT NOT NULL, save_id TEXT NOT NULL, did TEXT NOT NULL,
+  committed_at INTEGER NOT NULL, PRIMARY KEY(sid,save_id), UNIQUE(sid,did), UNIQUE(sid,did,save_id),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did)
+);
+CREATE TABLE op_receipt (
+  sid TEXT NOT NULL, op_key TEXT NOT NULL, did TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('SAVE','DISCARD','RESTORE')),
+  digest TEXT NOT NULL, cv INTEGER NOT NULL, source_cp INTEGER, result_cp INTEGER,
+  result_save_id TEXT, committed_at INTEGER NOT NULL, PRIMARY KEY(sid,op_key),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,did,result_save_id) REFERENCES savepoint_record(sid,did,save_id),
+  CHECK((kind='RESTORE' AND source_cp IS NOT NULL AND result_cp IS NOT NULL
+    AND result_cp=source_cp+1 AND result_save_id IS NULL)
+    OR (kind IN ('SAVE','DISCARD') AND source_cp IS NULL AND result_cp IS NULL
+    AND (kind='SAVE')=(result_save_id IS NOT NULL)))
+);
+CREATE UNIQUE INDEX uq_restore_source ON op_receipt(sid,did,source_cp) WHERE kind='RESTORE';
+CREATE UNIQUE INDEX uq_close ON op_receipt(sid,did) WHERE kind IN ('SAVE','DISCARD');
+CREATE TABLE check_item (
+  sid TEXT NOT NULL, item_id TEXT NOT NULL, did TEXT NOT NULL,
+  concept_id TEXT NOT NULL, retest_of TEXT,
+  PRIMARY KEY(sid,item_id), FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,retest_of) REFERENCES check_item(sid,item_id)
+);
+CREATE TABLE rubric (
+  sid TEXT NOT NULL, item_id TEXT NOT NULL, point_id TEXT NOT NULL,
+  requirement TEXT NOT NULL, PRIMARY KEY(sid,item_id,point_id),
+  FOREIGN KEY(sid,item_id) REFERENCES check_item(sid,item_id)
+);
+CREATE TABLE question (
+  sid TEXT NOT NULL, qid TEXT NOT NULL, item_id TEXT NOT NULL, did TEXT NOT NULL,
+  ordinal INTEGER NOT NULL CHECK(ordinal IN (0,1,2)), snapshot_version INTEGER NOT NULL,
+  prompt TEXT NOT NULL, origin TEXT NOT NULL CHECK(origin IN ('LOCAL','EXTENDED','INTERVIEW')),
+  source_status TEXT NOT NULL CHECK(source_status IN ('VERIFIED','MISSING')),
+  PRIMARY KEY(sid,qid), UNIQUE(sid,item_id,ordinal), UNIQUE(sid,item_id,qid),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,item_id) REFERENCES check_item(sid,item_id)
+);
+CREATE TABLE question_source (
+  sid TEXT NOT NULL, qid TEXT NOT NULL, source_id TEXT NOT NULL,
+  revision_id TEXT, fragment_id TEXT, title TEXT, url TEXT, support TEXT, accessed_at INTEGER,
+  PRIMARY KEY(sid,qid,source_id), FOREIGN KEY(sid,qid) REFERENCES question(sid,qid),
+  CHECK((revision_id IS NOT NULL AND fragment_id IS NOT NULL AND title IS NULL AND url IS NULL
+    AND support IS NULL AND accessed_at IS NULL) OR
+    (revision_id IS NULL AND fragment_id IS NULL AND title IS NOT NULL AND url IS NOT NULL
+    AND support IS NOT NULL AND accessed_at IS NOT NULL))
+);
+CREATE TABLE recording (
+  sid TEXT NOT NULL, rid TEXT NOT NULL, qid TEXT NOT NULL, did TEXT NOT NULL,
+  input_version INTEGER NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER,
+  PRIMARY KEY(sid,rid), UNIQUE(sid,qid,rid),
+  FOREIGN KEY(sid,qid) REFERENCES question(sid,qid),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did)
+);
+CREATE TABLE retained_media (
+  sid TEXT NOT NULL, rid TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('AUDIO','TRANSCRIPT')),
+  file_ref TEXT NOT NULL, expires_at INTEGER NOT NULL, state TEXT NOT NULL,
+  PRIMARY KEY(sid,rid,kind), FOREIGN KEY(sid,rid) REFERENCES recording(sid,rid)
+);
+CREATE INDEX ix_media_expiry ON retained_media(state,expires_at);
+CREATE TABLE answer (
+  sid TEXT NOT NULL, aid TEXT NOT NULL, qid TEXT NOT NULL, did TEXT NOT NULL,
+  input_version INTEGER NOT NULL, input_mode TEXT NOT NULL, rid TEXT,
+  keep_audio INTEGER NOT NULL CHECK(keep_audio IN (0,1)),
+  keep_transcript INTEGER NOT NULL CHECK(keep_transcript IN (0,1)),
+  confirmed_text TEXT NOT NULL, duration_ms INTEGER NOT NULL CHECK(duration_ms>=0),
+  accepted_at INTEGER NOT NULL, edited_at INTEGER,
+  PRIMARY KEY(sid,aid), UNIQUE(sid,qid), UNIQUE(sid,rid), UNIQUE(sid,qid,aid),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,qid) REFERENCES question(sid,qid),
+  FOREIGN KEY(sid,qid,rid) REFERENCES recording(sid,qid,rid),
+  CHECK((input_mode='VOICE' AND rid IS NOT NULL) OR
+    (input_mode='TEXT' AND rid IS NULL AND keep_audio=0 AND keep_transcript=0))
+);
+CREATE TABLE attempt (
+  sid TEXT NOT NULL, tid TEXT NOT NULL, aid TEXT NOT NULL, did TEXT NOT NULL, previous_tid TEXT,
+  state TEXT NOT NULL CHECK(state IN ('QUEUED','RUNNING','FAILED','TIMED_OUT','CANCELLED','COMPLETED')),
+  reason TEXT, retryable INTEGER NOT NULL CHECK(retryable IN (0,1)),
+  start_tick INTEGER NOT NULL, deadline_tick INTEGER NOT NULL CHECK(deadline_tick>=start_tick),
+  -- 成功尝试与正式评价必须在同一事务提交。放弃时允许先清评价再清尝试。
+  completed_tid TEXT GENERATED ALWAYS AS (CASE WHEN state='COMPLETED' THEN tid END) VIRTUAL,
+  FOREIGN KEY(sid,aid,completed_tid) REFERENCES evaluation(sid,aid,tid) DEFERRABLE INITIALLY DEFERRED,
+  UNIQUE(sid,did,aid,tid),
+  PRIMARY KEY(sid,tid), UNIQUE(sid,aid,tid), UNIQUE(sid,aid,previous_tid),
+  FOREIGN KEY(sid,aid) REFERENCES answer(sid,aid),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,aid,previous_tid) REFERENCES attempt(sid,aid,tid),
+  CHECK(previous_tid IS NULL OR previous_tid<>tid)
+);
+CREATE UNIQUE INDEX uq_initial ON attempt(sid,aid) WHERE previous_tid IS NULL;
+CREATE UNIQUE INDEX uq_running ON attempt(sid,aid) WHERE state IN ('QUEUED','RUNNING');
+CREATE TABLE answer_receipt (
+  sid TEXT NOT NULL, submit_key TEXT NOT NULL, did TEXT NOT NULL,
+  aid TEXT, initial_tid TEXT, digest TEXT, accepted_cv INTEGER NOT NULL,
+  PRIMARY KEY(sid,submit_key), UNIQUE(sid,aid),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,did,aid,initial_tid) REFERENCES attempt(sid,did,aid,tid),
+  CHECK((aid IS NULL AND initial_tid IS NULL AND digest IS NULL) OR
+        (aid IS NOT NULL AND initial_tid IS NOT NULL AND digest IS NOT NULL))
+);
+CREATE TABLE retry_receipt (
+  sid TEXT NOT NULL, aid TEXT NOT NULL, retry_key TEXT NOT NULL, did TEXT NOT NULL,
+  tid TEXT, digest TEXT, accepted_cv INTEGER NOT NULL,
+  PRIMARY KEY(sid,aid,retry_key), UNIQUE(sid,tid),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,did,aid,tid) REFERENCES attempt(sid,did,aid,tid),
+  CHECK((tid IS NULL)=(digest IS NULL))
+);
+CREATE TABLE evaluation (
+  sid TEXT NOT NULL, eid TEXT NOT NULL, aid TEXT NOT NULL, did TEXT NOT NULL,
+  tid TEXT, reviewed_eid TEXT, review_reason TEXT, conclusion TEXT NOT NULL, gap_reason TEXT,
+  PRIMARY KEY(sid,eid), UNIQUE(sid,aid,eid), UNIQUE(sid,tid), UNIQUE(sid,aid,tid),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,aid) REFERENCES answer(sid,aid),
+  FOREIGN KEY(sid,did,aid,tid) REFERENCES attempt(sid,did,aid,tid),
+  FOREIGN KEY(sid,aid,reviewed_eid) REFERENCES evaluation(sid,aid,eid),
+  CHECK((tid IS NOT NULL AND reviewed_eid IS NULL) OR
+    (tid IS NULL AND reviewed_eid IS NOT NULL AND reviewed_eid<>eid AND length(trim(coalesce(review_reason,'')))>0))
+);
+CREATE TABLE finding (
+  sid TEXT NOT NULL, eid TEXT NOT NULL, point_id TEXT NOT NULL, item_id TEXT NOT NULL,
+  judgement TEXT NOT NULL, answer_quote TEXT, independent INTEGER NOT NULL CHECK(independent IN (0,1)),
+  reason TEXT NOT NULL, PRIMARY KEY(sid,eid,point_id),
+  FOREIGN KEY(sid,eid) REFERENCES evaluation(sid,eid),
+  FOREIGN KEY(sid,item_id,point_id) REFERENCES rubric(sid,item_id,point_id)
+);
+CREATE TABLE citation (
+  sid TEXT NOT NULL, eid TEXT NOT NULL, point_id TEXT NOT NULL, seq INTEGER NOT NULL,
+  source_snapshot TEXT NOT NULL, PRIMARY KEY(sid,eid,point_id,seq),
+  FOREIGN KEY(sid,eid,point_id) REFERENCES finding(sid,eid,point_id)
+);
+CREATE TABLE adoption (
+  sid TEXT NOT NULL, did TEXT NOT NULL, aid TEXT NOT NULL, eid TEXT NOT NULL,
+  PRIMARY KEY(sid,did,aid), FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,aid,eid) REFERENCES evaluation(sid,aid,eid)
+);
+CREATE TABLE progress (
+  sid TEXT NOT NULL, did TEXT NOT NULL, item_id TEXT NOT NULL, mastery TEXT NOT NULL,
+  followups INTEGER NOT NULL CHECK(followups IN (0,1,2)), elapsed_ms INTEGER NOT NULL CHECK(elapsed_ms>=0),
+  PRIMARY KEY(sid,did,item_id), FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,item_id) REFERENCES check_item(sid,item_id)
+);
+CREATE TABLE advancement (
+  sid TEXT NOT NULL, qid TEXT NOT NULL, item_id TEXT NOT NULL, did TEXT NOT NULL,
+  aid TEXT NOT NULL, eid TEXT NOT NULL, decision TEXT NOT NULL, next_qid TEXT,
+  PRIMARY KEY(sid,item_id,qid), FOREIGN KEY(sid,item_id,qid) REFERENCES question(sid,item_id,qid),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,qid,aid) REFERENCES answer(sid,qid,aid),
+  FOREIGN KEY(sid,aid,eid) REFERENCES evaluation(sid,aid,eid),
+  FOREIGN KEY(sid,next_qid) REFERENCES question(sid,qid)
+);
+CREATE TABLE interaction (
+  sid TEXT NOT NULL, item_id TEXT NOT NULL, seq INTEGER NOT NULL, qid TEXT NOT NULL, did TEXT NOT NULL,
+  event_key TEXT NOT NULL, kind TEXT NOT NULL, occurred_at INTEGER NOT NULL, payload_json TEXT NOT NULL,
+  PRIMARY KEY(sid,item_id,seq), UNIQUE(sid,event_key),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  FOREIGN KEY(sid,item_id,qid) REFERENCES question(sid,item_id,qid)
+);
+CREATE TABLE outbox (
+  sid TEXT NOT NULL, event_id TEXT NOT NULL, did TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('EVALUATE','ADVANCE','NOTICE','SUMMARY')),
+  dedup_key TEXT NOT NULL, body_ref TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'PENDING'
+    CHECK(state IN ('PENDING','CLAIMED','RUNNING','RETRY_WAIT','SUCCEEDED','FAILED','UNKNOWN','CANCELLED')),
+  created_at INTEGER NOT NULL CHECK(created_at>=0),
+  attempt_count INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL,
+  claim_version INTEGER NOT NULL DEFAULT 0,
+  next_retry_at INTEGER, claimed_at INTEGER, lease_until INTEGER, worker_id TEXT,
+  last_error_code TEXT, finished_at INTEGER,
+  PRIMARY KEY(sid,event_id), UNIQUE(sid,kind,dedup_key),
+  FOREIGN KEY(sid,did) REFERENCES draft(sid,did),
+  CHECK(typeof(created_at)='integer' AND typeof(claim_version)='integer'
+        AND typeof(next_retry_at) IN ('null','integer') AND typeof(claimed_at) IN ('null','integer')
+        AND typeof(lease_until) IN ('null','integer') AND typeof(finished_at) IN ('null','integer')),
+  CHECK(typeof(attempt_count)='integer' AND typeof(max_attempts)='integer'
+        AND max_attempts>0 AND attempt_count BETWEEN 0 AND max_attempts
+        AND claim_version=attempt_count AND (kind<>'EVALUATE' OR max_attempts=1)),
+  CHECK((state IN ('CLAIMED','RUNNING') AND worker_id IS NOT NULL AND length(trim(worker_id))>0
+         AND claimed_at IS NOT NULL AND lease_until IS NOT NULL
+         AND claimed_at>=created_at AND lease_until>claimed_at)
+     OR (state NOT IN ('CLAIMED','RUNNING') AND worker_id IS NULL AND claimed_at IS NULL AND lease_until IS NULL)),
+  CHECK((state='RETRY_WAIT' AND next_retry_at IS NOT NULL AND next_retry_at>created_at
+          AND attempt_count<max_attempts AND kind<>'EVALUATE')
+     OR (state<>'RETRY_WAIT' AND next_retry_at IS NULL)),
+  CHECK((state IN ('SUCCEEDED','FAILED','UNKNOWN','CANCELLED') AND finished_at IS NOT NULL AND finished_at>=created_at)
+     OR (state IN ('PENDING','CLAIMED','RUNNING','RETRY_WAIT') AND finished_at IS NULL)),
+  CHECK(state NOT IN ('RETRY_WAIT','FAILED','UNKNOWN') OR
+        (last_error_code IS NOT NULL AND length(trim(last_error_code))>0)),
+  CHECK(state<>'UNKNOWN' OR kind='EVALUATE')
+);
+CREATE INDEX ix_pending ON outbox(state,created_at,event_id);
+CREATE INDEX ix_retry ON outbox(next_retry_at) WHERE state='RETRY_WAIT';
+CREATE INDEX ix_lease ON outbox(lease_until) WHERE state IN ('CLAIMED','RUNNING');
+CREATE TABLE summary_task (
+  sid TEXT NOT NULL, save_id TEXT NOT NULL, state TEXT NOT NULL, file_ref TEXT,
+  PRIMARY KEY(sid,save_id), FOREIGN KEY(sid,save_id) REFERENCES savepoint_record(sid,save_id)
+);
+CREATE INDEX ix_attempt_draft ON attempt(sid,did,state);
+CREATE INDEX ix_answer_draft ON answer(sid,did);
+CREATE INDEX ix_eval_draft ON evaluation(sid,did);
+
+-- 草稿只能从当前基准新建。关闭当次操作先完成子表写入，最后封存草稿。
+CREATE TRIGGER draft_start BEFORE INSERT ON draft
+WHEN NEW.state<>'ACTIVE' OR NOT EXISTS (
+  SELECT 1 FROM session WHERE sid=NEW.sid AND head_save_id IS NEW.base_save_id)
+BEGIN SELECT RAISE(ABORT,'INVALID_DRAFT_BASE'); END;
+
+CREATE TRIGGER draft_guard BEFORE UPDATE ON draft
+WHEN OLD.state<>'ACTIVE' OR NEW.sid<>OLD.sid OR NEW.did<>OLD.did
+  OR NEW.base_save_id IS NOT OLD.base_save_id
+  OR (NEW.state<>'ACTIVE' AND EXISTS (
+    SELECT 1 FROM attempt WHERE sid=OLD.sid AND did=OLD.did AND state IN ('QUEUED','RUNNING')))
+  OR (NEW.state='SAVED' AND NOT EXISTS (
+    SELECT 1 FROM savepoint_record WHERE sid=OLD.sid AND did=OLD.did))
+  OR (NEW.state='DISCARDED' AND EXISTS (
+    SELECT 1 FROM savepoint_record WHERE sid=OLD.sid AND did=OLD.did))
+BEGIN SELECT RAISE(ABORT,'INVALID_DRAFT_TRANSITION'); END;
+
+CREATE TRIGGER draft_no_delete BEFORE DELETE ON draft
+BEGIN SELECT RAISE(ABORT,'DRAFT_ID_RETAINED'); END;
+
+-- 常规写入由归属草稿控制。间接归属的明细沿父记录查找。
+CREATE TRIGGER check_item_ins BEFORE INSERT ON check_item
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER check_item_upd BEFORE UPDATE ON check_item
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER check_item_del BEFORE DELETE ON check_item
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=OLD.sid AND did=OLD.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER question_ins BEFORE INSERT ON question
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER question_upd BEFORE UPDATE ON question
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER question_del BEFORE DELETE ON question
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=OLD.sid AND did=OLD.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER recording_ins BEFORE INSERT ON recording
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER recording_upd BEFORE UPDATE ON recording
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+  OR OLD.sid IS NOT NEW.sid OR OLD.did IS NOT NEW.did OR OLD.qid IS NOT NEW.qid OR OLD.rid IS NOT NEW.rid
+BEGIN SELECT RAISE(ABORT,'INVALID_DRAFT_WRITE'); END;
+CREATE TRIGGER recording_del BEFORE DELETE ON recording
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=OLD.sid AND did=OLD.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER answer_ins BEFORE INSERT ON answer
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER answer_upd BEFORE UPDATE ON answer
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER answer_del BEFORE DELETE ON answer
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=OLD.sid AND did=OLD.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER attempt_ins BEFORE INSERT ON attempt
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER attempt_upd BEFORE UPDATE ON attempt
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+  OR OLD.sid IS NOT NEW.sid OR OLD.did IS NOT NEW.did OR OLD.aid IS NOT NEW.aid OR OLD.tid IS NOT NEW.tid OR OLD.previous_tid IS NOT NEW.previous_tid OR OLD.start_tick IS NOT NEW.start_tick OR OLD.deadline_tick IS NOT NEW.deadline_tick
+BEGIN SELECT RAISE(ABORT,'INVALID_DRAFT_WRITE'); END;
+CREATE TRIGGER attempt_del BEFORE DELETE ON attempt
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=OLD.sid AND did=OLD.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER evaluation_ins BEFORE INSERT ON evaluation
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER evaluation_upd BEFORE UPDATE ON evaluation
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER evaluation_del BEFORE DELETE ON evaluation
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=OLD.sid AND did=OLD.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER adoption_ins BEFORE INSERT ON adoption
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER adoption_upd BEFORE UPDATE ON adoption
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+  OR OLD.sid IS NOT NEW.sid OR OLD.did IS NOT NEW.did OR OLD.aid IS NOT NEW.aid
+BEGIN SELECT RAISE(ABORT,'INVALID_DRAFT_WRITE'); END;
+CREATE TRIGGER adoption_del BEFORE DELETE ON adoption
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=OLD.sid AND did=OLD.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER progress_ins BEFORE INSERT ON progress
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER progress_upd BEFORE UPDATE ON progress
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+  OR OLD.sid IS NOT NEW.sid OR OLD.did IS NOT NEW.did OR OLD.item_id IS NOT NEW.item_id
+BEGIN SELECT RAISE(ABORT,'INVALID_DRAFT_WRITE'); END;
+CREATE TRIGGER progress_del BEFORE DELETE ON progress
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=OLD.sid AND did=OLD.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER advancement_ins BEFORE INSERT ON advancement
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER advancement_upd BEFORE UPDATE ON advancement
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER advancement_del BEFORE DELETE ON advancement
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=OLD.sid AND did=OLD.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER interaction_ins BEFORE INSERT ON interaction
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER interaction_upd BEFORE UPDATE ON interaction
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER interaction_del BEFORE DELETE ON interaction
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=OLD.sid AND did=OLD.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER answer_receipt_ins BEFORE INSERT ON answer_receipt
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER answer_receipt_upd BEFORE UPDATE ON answer_receipt
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+  OR OLD.sid IS NOT NEW.sid OR OLD.did IS NOT NEW.did OR OLD.submit_key IS NOT NEW.submit_key OR OLD.accepted_cv IS NOT NEW.accepted_cv
+  OR NEW.aid IS NOT NULL OR NEW.initial_tid IS NOT NULL OR NEW.digest IS NOT NULL
+BEGIN SELECT RAISE(ABORT,'INVALID_DRAFT_WRITE'); END;
+CREATE TRIGGER answer_receipt_del BEFORE DELETE ON answer_receipt
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'RECORD_RETAINED'); END;
+
+CREATE TRIGGER retry_receipt_ins BEFORE INSERT ON retry_receipt
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER retry_receipt_upd BEFORE UPDATE ON retry_receipt
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+  OR OLD.sid IS NOT NEW.sid OR OLD.did IS NOT NEW.did OR OLD.aid IS NOT NEW.aid OR OLD.retry_key IS NOT NEW.retry_key OR OLD.accepted_cv IS NOT NEW.accepted_cv
+  OR NEW.tid IS NOT NULL OR NEW.digest IS NOT NULL
+BEGIN SELECT RAISE(ABORT,'INVALID_DRAFT_WRITE'); END;
+CREATE TRIGGER retry_receipt_del BEFORE DELETE ON retry_receipt
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'RECORD_RETAINED'); END;
+
+CREATE TRIGGER savepoint_record_ins BEFORE INSERT ON savepoint_record
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER savepoint_record_upd BEFORE UPDATE ON savepoint_record
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER savepoint_record_del BEFORE DELETE ON savepoint_record
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'RECORD_RETAINED'); END;
+
+CREATE TRIGGER op_receipt_ins BEFORE INSERT ON op_receipt
+WHEN NOT EXISTS (SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER op_receipt_upd BEFORE UPDATE ON op_receipt
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER op_receipt_del BEFORE DELETE ON op_receipt
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'RECORD_RETAINED'); END;
+
+CREATE TRIGGER rubric_ins BEFORE INSERT ON rubric
+WHEN NOT EXISTS (SELECT 1 FROM check_item p JOIN draft d USING(sid,did)
+  WHERE p.sid=NEW.sid AND p.item_id=NEW.item_id AND d.state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER rubric_upd BEFORE UPDATE ON rubric
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER rubric_del BEFORE DELETE ON rubric
+WHEN NOT EXISTS (SELECT 1 FROM check_item p JOIN draft d USING(sid,did)
+  WHERE p.sid=OLD.sid AND p.item_id=OLD.item_id AND d.state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER question_source_ins BEFORE INSERT ON question_source
+WHEN NOT EXISTS (SELECT 1 FROM question p JOIN draft d USING(sid,did)
+  WHERE p.sid=NEW.sid AND p.qid=NEW.qid AND d.state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER question_source_upd BEFORE UPDATE ON question_source
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER question_source_del BEFORE DELETE ON question_source
+WHEN NOT EXISTS (SELECT 1 FROM question p JOIN draft d USING(sid,did)
+  WHERE p.sid=OLD.sid AND p.qid=OLD.qid AND d.state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER finding_ins BEFORE INSERT ON finding
+WHEN NOT EXISTS (SELECT 1 FROM evaluation p JOIN draft d USING(sid,did)
+  WHERE p.sid=NEW.sid AND p.eid=NEW.eid AND d.state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER finding_upd BEFORE UPDATE ON finding
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER finding_del BEFORE DELETE ON finding
+WHEN NOT EXISTS (SELECT 1 FROM evaluation p JOIN draft d USING(sid,did)
+  WHERE p.sid=OLD.sid AND p.eid=OLD.eid AND d.state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+CREATE TRIGGER citation_ins BEFORE INSERT ON citation
+WHEN NOT EXISTS (SELECT 1 FROM evaluation p JOIN draft d USING(sid,did)
+  WHERE p.sid=NEW.sid AND p.eid=NEW.eid AND d.state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+CREATE TRIGGER citation_upd BEFORE UPDATE ON citation
+WHEN 1
+BEGIN SELECT RAISE(ABORT,'IMMUTABLE_RECORD'); END;
+CREATE TRIGGER citation_del BEFORE DELETE ON citation
+WHEN NOT EXISTS (SELECT 1 FROM evaluation p JOIN draft d USING(sid,did)
+  WHERE p.sid=OLD.sid AND p.eid=OLD.eid AND d.state='ACTIVE')
+BEGIN SELECT RAISE(ABORT,'DRAFT_NOT_ACTIVE'); END;
+
+
+-- 同一检验快照内的证据路径。父记录及明细只允许追加。
+CREATE TRIGGER finding_scope BEFORE INSERT ON finding
+WHEN NOT EXISTS (
+  SELECT 1 FROM evaluation e JOIN answer a USING(sid,aid) JOIN question q USING(sid,qid)
+  WHERE e.sid=NEW.sid AND e.eid=NEW.eid AND q.item_id=NEW.item_id)
+BEGIN SELECT RAISE(ABORT,'FINDING_ITEM_MISMATCH'); END;
+
+-- 从排队开始，前一次失败、超时或取消且允许重试，才可建立新尝试。
+CREATE TRIGGER attempt_start BEFORE INSERT ON attempt
+WHEN NEW.state<>'QUEUED' OR NEW.retryable<>0 OR
+  (NEW.previous_tid IS NULL AND NOT EXISTS (
+    SELECT 1 FROM answer WHERE sid=NEW.sid AND aid=NEW.aid AND did=NEW.did)) OR
+  (NEW.previous_tid IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM attempt WHERE sid=NEW.sid AND aid=NEW.aid AND tid=NEW.previous_tid
+      AND state IN ('FAILED','TIMED_OUT','CANCELLED') AND retryable=1))
+BEGIN SELECT RAISE(ABORT,'INVALID_ATTEMPT_START'); END;
+
+CREATE TRIGGER attempt_transition BEFORE UPDATE ON attempt
+WHEN NOT ((OLD.state='QUEUED' AND NEW.state='RUNNING') OR
+  (OLD.state IN ('QUEUED','RUNNING') AND NEW.state IN ('FAILED','TIMED_OUT','CANCELLED','COMPLETED')))
+  OR (NEW.state IN ('RUNNING','COMPLETED') AND NEW.retryable<>0)
+BEGIN SELECT RAISE(ABORT,'INVALID_ATTEMPT_TRANSITION'); END;
+
+CREATE TRIGGER evaluation_completed BEFORE INSERT ON evaluation
+WHEN NEW.tid IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM attempt WHERE sid=NEW.sid AND did=NEW.did AND aid=NEW.aid
+    AND tid=NEW.tid AND state='COMPLETED')
+BEGIN SELECT RAISE(ABORT,'ATTEMPT_NOT_COMPLETED'); END;
+
+-- 复核沿当前活动层及其保存点链，核对最近采用的同一回答版本。
+CREATE TRIGGER evaluation_review BEFORE INSERT ON evaluation
+WHEN NEW.tid IS NULL AND NEW.reviewed_eid IS NOT (
+  WITH RECURSIVE layers(did,depth) AS (
+    SELECT NEW.did,0
+    UNION ALL
+    SELECT p.did,l.depth+1 FROM layers l
+      JOIN draft d ON d.sid=NEW.sid AND d.did=l.did
+      JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id
+  )
+  SELECT a.eid FROM layers l JOIN adoption a ON a.sid=NEW.sid AND a.did=l.did
+    WHERE a.aid=NEW.aid ORDER BY l.depth LIMIT 1)
+BEGIN SELECT RAISE(ABORT,'STALE_REVIEW_BASE'); END;
+
+-- 已选留内容可提前删除，但不可在封存后重新选留。
+CREATE TRIGGER media_guard BEFORE INSERT ON retained_media
+WHEN NOT EXISTS (
+  SELECT 1 FROM answer a JOIN draft d USING(sid,did)
+  WHERE a.sid=NEW.sid AND a.rid=NEW.rid AND d.state='ACTIVE'
+    AND ((NEW.kind='AUDIO' AND a.keep_audio=1) OR (NEW.kind='TRANSCRIPT' AND a.keep_transcript=1)))
+BEGIN SELECT RAISE(ABORT,'MEDIA_NOT_SELECTED'); END;
+
+CREATE TRIGGER media_status_only BEFORE UPDATE ON retained_media
+WHEN OLD.sid<>NEW.sid OR OLD.rid<>NEW.rid OR OLD.kind<>NEW.kind
+  OR OLD.file_ref<>NEW.file_ref OR OLD.expires_at<>NEW.expires_at
+BEGIN SELECT RAISE(ABORT,'MEDIA_POLICY_IMMUTABLE'); END;
+
+-- 已封存的草稿不能通过回拨轮次头或重绑项目绕过。
+CREATE TRIGGER session_new BEFORE INSERT ON session
+WHEN NEW.head_save_id IS NOT NULL
+BEGIN SELECT RAISE(ABORT,'SESSION_STARTS_EMPTY'); END;
+CREATE TRIGGER session_head BEFORE UPDATE ON session
+WHEN OLD.sid<>NEW.sid OR OLD.project_id<>NEW.project_id OR
+ (NEW.head_save_id IS NOT OLD.head_save_id AND NOT EXISTS (
+   SELECT 1 FROM savepoint_record p JOIN draft d USING(sid,did)
+    WHERE p.sid=OLD.sid AND p.save_id=NEW.head_save_id AND d.state='SAVED'
+      AND d.base_save_id IS OLD.head_save_id))
+BEGIN SELECT RAISE(ABORT,'INVALID_SESSION_HEAD'); END;
+
+-- SUMMARY 的 body_ref 是保存点号。首次登记在封存前，手动重试沿用原保存点。
+CREATE TRIGGER outbox_new BEFORE INSERT ON outbox
+WHEN NEW.state<>'PENDING' OR NEW.attempt_count<>0 OR NEW.last_error_code IS NOT NULL
+  OR (NEW.kind<>'SUMMARY' AND NOT EXISTS (
+    SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE'))
+  OR (NEW.kind='SUMMARY' AND NOT EXISTS (
+    SELECT 1 FROM savepoint_record p JOIN draft d USING(sid,did)
+    WHERE p.sid=NEW.sid AND p.did=NEW.did AND p.save_id=NEW.body_ref AND d.state IN ('ACTIVE','SAVED')))
+BEGIN SELECT RAISE(ABORT,'INVALID_OUTBOX_START'); END;
+
+CREATE TRIGGER outbox_status_only BEFORE UPDATE ON outbox
+WHEN OLD.sid<>NEW.sid OR OLD.did<>NEW.did OR OLD.event_id<>NEW.event_id
+  OR OLD.kind<>NEW.kind OR OLD.dedup_key<>NEW.dedup_key OR OLD.body_ref<>NEW.body_ref
+  OR OLD.created_at<>NEW.created_at OR OLD.max_attempts<>NEW.max_attempts
+BEGIN SELECT RAISE(ABORT,'OUTBOX_ID_IMMUTABLE'); END;
+
+-- 时钟、领取令牌和业务资格必须同时通过命令的条件更新核对，见第 7.3 节。
+CREATE TRIGGER outbox_transition BEFORE UPDATE ON outbox
+WHEN NOT (
+    (OLD.state='PENDING' AND NEW.state IN ('CLAIMED','CANCELLED','FAILED'))
+ OR (OLD.state='CLAIMED' AND NEW.state IN ('RUNNING','RETRY_WAIT','FAILED','CANCELLED'))
+ OR (OLD.state='RUNNING' AND NEW.state IN ('SUCCEEDED','RETRY_WAIT','FAILED','CANCELLED','UNKNOWN'))
+ OR (OLD.state='RETRY_WAIT' AND NEW.state IN ('PENDING','CANCELLED','FAILED'))
+ OR (OLD.state IN ('CLAIMED','RUNNING') AND NEW.state=OLD.state AND NEW.lease_until>OLD.lease_until))
+ OR NEW.attempt_count<>OLD.attempt_count+(OLD.state='PENDING' AND NEW.state='CLAIMED')
+ OR (OLD.state IN ('CLAIMED','RUNNING') AND NEW.state IN ('CLAIMED','RUNNING')
+     AND (NEW.worker_id<>OLD.worker_id OR NEW.claimed_at<>OLD.claimed_at OR NEW.lease_until<OLD.lease_until))
+ OR (NEW.kind='SUMMARY' AND NOT EXISTS (
+    SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='SAVED'))
+ OR (NEW.kind<>'SUMMARY' AND NOT EXISTS (
+    SELECT 1 FROM draft WHERE sid=NEW.sid AND did=NEW.did AND state='ACTIVE'))
+BEGIN SELECT RAISE(ABORT,'INVALID_OUTBOX_TRANSITION'); END;
+
+CREATE TRIGGER outbox_close BEFORE UPDATE OF state ON draft
+WHEN NEW.state IN ('SAVED','DISCARDED') AND EXISTS (
+  SELECT 1 FROM outbox WHERE sid=OLD.sid AND did=OLD.did
+    AND (NEW.state='DISCARDED' OR kind<>'SUMMARY')
+    AND state IN ('PENDING','CLAIMED','RUNNING','RETRY_WAIT'))
+BEGIN SELECT RAISE(ABORT,'OPEN_OUTBOX_EVENT'); END;
+
+CREATE TRIGGER answer_receipt_source BEFORE INSERT ON answer_receipt
+WHEN NOT EXISTS (SELECT 1 FROM attempt WHERE sid=NEW.sid AND tid=NEW.initial_tid
+  AND aid=NEW.aid AND did=NEW.did AND previous_tid IS NULL)
+BEGIN SELECT RAISE(ABORT,'EXPECTED_INITIAL_ATTEMPT'); END;
+CREATE TRIGGER retry_receipt_source BEFORE INSERT ON retry_receipt
+WHEN NOT EXISTS (SELECT 1 FROM attempt WHERE sid=NEW.sid AND tid=NEW.tid
+  AND aid=NEW.aid AND did=NEW.did AND previous_tid IS NOT NULL)
+BEGIN SELECT RAISE(ABORT,'EXPECTED_RETRY_ATTEMPT'); END;
+COMMIT;
