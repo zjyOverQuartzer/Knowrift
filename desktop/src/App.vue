@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { readHost, type HostStatus } from './bridge/host'
 import { createProject, materialMessage, type Project } from './bridge/materials'
 import ProjectMaterials from './ProjectMaterials.vue'
+import ModelSettings from './ModelSettings.vue'
 import DailyCheck from './DailyCheck.vue'
 import { pendingAnswer, readCheck } from './bridge/checks'
 import { readWorkspace, retryCore, type Workspace } from './bridge/workspace'
@@ -91,6 +92,7 @@ async function restoreActive(entry: HistoryPage['items'][number]) {
   } catch { historyFailure.value = '恢复未确认，草稿保持原状。请刷新历史记录后重试。' }
   finally { historyLoading.value = false }
 }
+const showingSettings = ref(false)
 const projectName = ref('')
 const creating = ref(false)
 const createFailure = ref('')
@@ -195,7 +197,7 @@ onUnmounted(() => {
         <path d="M285 13 L288 22 L297 25 L288 28 L285 37 L282 28 L273 25 L282 22Z" fill="#a5f2f0"/>
       </svg>
     </aside>
-    <section :class="{ 'has-project': activeCheck || (project && workspace.phase === 'ready') }" aria-labelledby="title">
+    <section :class="{ 'has-project': activeCheck || ((project || showingSettings) && workspace.phase === 'ready') }" aria-labelledby="title">
       <h1 id="title">工作区</h1>
       <p v-if="host.state === 'failed'" class="notice">未能读取宿主版本，请重新检查或重启桌面程序。</p>
       <p v-else-if="host.state === 'preview'" class="notice">请打开桌面程序检查宿主连接。</p>
@@ -206,7 +208,10 @@ onUnmounted(() => {
       <p v-else class="notice">{{ reason }}</p>
       <DailyCheck v-if="activeCheck" :key="activeCheck.session" :project="activeCheck.project" :session="activeCheck.session"
                   :ready="workspace.phase === 'ready'" @exit="exitCheck" />
-      <template v-if="workspace.phase === 'ready' && !activeCheck">
+      <button v-if="workspace.phase === 'ready' && !activeCheck" type="button" class="secondary"
+              @click="showingSettings = !showingSettings">{{ showingSettings ? '返回工作区' : '打开模型设置' }}</button>
+      <ModelSettings v-if="workspace.phase === 'ready' && showingSettings" />
+      <template v-if="workspace.phase === 'ready' && !showingSettings && !activeCheck">
         <button v-if="project && !historyMode" type="button" class="secondary" @click="openHistory">历史记录</button>
         <button v-if="project && historyMode" type="button" class="secondary" @click="historyMode = false; viewedSavepoint = undefined">返回项目</button>
         <form class="project-actions project-create" @submit.prevent="addProject">

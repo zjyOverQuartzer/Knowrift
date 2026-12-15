@@ -1,6 +1,7 @@
 package app.knowrift.bootstrap;
 
 import app.knowrift.adapter.workspace.WorkspaceDatabase;
+import app.knowrift.adapter.workspace.ModelSettings;
 import app.knowrift.transport.CoreServer;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -45,12 +46,13 @@ final class CoreLauncher {
                     || !workspace.isAbsolute() || !"knowrift.sqlite3".equals(workspace.getFileName().toString())) {
                 throw new IOException("Invalid startup values");
             }
-            var capabilities = java.util.stream.Stream.of("projects.read", "session.events", "check.host")
+            var capabilities = java.util.stream.Stream.of("projects.read", "session.events", "model.settings", "check.host")
                     .filter(cap -> hello.path("capabilities").values().stream()
                         .anyMatch(item -> cap.equals(item.stringValue(null)))).toList();
             if (!capabilities.contains("projects.read")) throw new IOException("Required capability absent");
             stage = "DATABASE_UNAVAILABLE";
             var database = WorkspaceDatabase.open(workspace);
+            var modelSettings = capabilities.contains("model.settings") ? new ModelSettings(database) : null;
             stage = "LISTEN_FAILED";
             try (var materials = database.materials(instance, token);
                  var server = CoreServer.start(database.projects(), materials, database.checks(instance, token), instance, token)) {
@@ -65,10 +67,14 @@ final class CoreLauncher {
                             || !request.matches("[a-f0-9]{32}") || !frame.path("payload").isObject()) {
                         throw new IOException("Invalid settings frame");
                     }
-                    if (!"check.host".equals(type) || !capabilities.contains(type)) {
-                        throw new IOException("Unexpected message after startup");
+                    Map<String, Object> result;
+                    try {
+                        if ("check.host".equals(type) && capabilities.contains(type)) result = server.hostCheck(frame.path("payload"));
+                        else if ("model.settings".equals(type) && modelSettings != null) result = modelSettings.handle(frame.path("payload"));
+                        else throw new IOException("Unexpected message after startup");
+                    } catch (java.sql.SQLException ignored) {
+                        result = Map.of("code", "MODEL_SETTINGS_UNAVAILABLE");
                     }
-                    var result = server.hostCheck(frame.path("payload"));
                     send(output, Map.of("type", type + ".result", "request", request,
                             "coreInstanceId", instance, "result", result));
                 }
