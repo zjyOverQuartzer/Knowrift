@@ -49,6 +49,7 @@ pub fn run() {
             commands::retry_receipt,
             commands::list_session_history,
             commands::read_session_savepoint,
+            commands::update_session_summary,
             commands::close_session_draft,
             commands::restore_session_draft,
             commands::continue_session,

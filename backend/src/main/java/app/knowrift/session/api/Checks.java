@@ -44,4 +44,5 @@ public interface Checks {
     Result continueSession(String project,String session,String base,String key);
     Object history(String project,String cursor);
     Object savepoint(String project,String session,String savepoint);
+    Result updateSummary(String project, String session, String savepoint, long version, String action, String markdown, String key);
 }

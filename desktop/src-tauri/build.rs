@@ -25,6 +25,7 @@ fn main() {
         "retry_receipt",
         "list_session_history",
         "read_session_savepoint",
+        "update_session_summary",
         "close_session_draft",
         "restore_session_draft",
         "continue_session",

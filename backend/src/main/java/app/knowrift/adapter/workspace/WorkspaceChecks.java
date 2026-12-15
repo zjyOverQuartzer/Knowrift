@@ -2,6 +2,10 @@ package app.knowrift.adapter.workspace;
 
 import app.knowrift.session.api.Checks;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -23,13 +27,22 @@ final class WorkspaceChecks implements Checks {
     private final WorkspaceDatabase database;
     private final ImportFiles files;
     private final boolean fixture;
+    private final Path workspace;
+    private final Path summaries;
+    private static final java.util.concurrent.ExecutorService SUMMARIES = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        var thread = new Thread(r, "knowrift-local-summary");
+        thread.setDaemon(true);
+        return thread;
+    });
     private static final java.util.concurrent.ExecutorService EVALUATIONS = java.util.concurrent.Executors.newCachedThreadPool(r -> {
         var thread = new Thread(r, "knowrift-local-evaluation"); thread.setDaemon(true); return thread;
     });
 
-    WorkspaceChecks(WorkspaceDatabase database, ImportFiles files, boolean fixture) {
+    WorkspaceChecks(WorkspaceDatabase database, ImportFiles files, Path workspace, boolean fixture) {
         this.database = database;
         this.files = files;
+        this.workspace = workspace;
+        this.summaries = workspace.resolve("summaries");
         this.fixture = fixture;
     }
 
@@ -361,6 +374,7 @@ final class WorkspaceChecks implements Checks {
             execute(db,"INSERT INTO outbox(sid,event_id,did,kind,dedup_key,body_ref,created_at,max_attempts) VALUES(?,?,?,'SUMMARY',?,?,?,3)",session,id(),draft,save,save,now);
             return new Result(200,operationResult(operation,save,base));
         });
+        if ("SAVE".equals(operation)) SUMMARIES.execute(this::drainSummaries);
         return closed;
     }
 
@@ -415,7 +429,168 @@ final class WorkspaceChecks implements Checks {
     @Override public Object savepoint(String project,String session,String savepoint){return read(db->{authorize(db,project,session);var row=query(db,"SELECT s.mode,p.finished,p.did,t.audience,t.state FROM savepoint_record p JOIN session s USING(sid) JOIN summary_task t ON t.sid=p.sid AND t.save_id=p.save_id WHERE p.sid=? AND p.save_id=?",r->new Object[]{r.getString(1),r.getBoolean(2),r.getString(3),r.getString(4),r.getString(5)},session,savepoint);if(row==null)throw reject(404,"RESOURCE_NOT_FOUND","STOP"); var qs=new java.util.ArrayList<Map<String,Object>>();
         try(var stmt=prepare(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id), questions AS (SELECT q.qid,q.prompt,q.item_id,q.ordinal,i.rowid item_row,l.depth FROM question q JOIN check_item i ON i.sid=q.sid AND i.item_id=q.item_id JOIN layers l ON l.did=i.did WHERE q.sid=?), picked AS (SELECT q.qid,q.prompt,q.item_id,q.ordinal,q.item_row,q.depth,(SELECT a.aid FROM answer a JOIN layers la ON la.did=a.did WHERE a.sid=? AND a.qid=q.qid ORDER BY la.depth DESC LIMIT 1) aid FROM questions q WHERE q.depth=(SELECT max(depth) FROM questions x WHERE x.qid=q.qid)) SELECT p.qid,p.prompt,a.confirmed_text,a.duration_ms,(SELECT e.eid FROM adoption x JOIN layers lx ON lx.did=x.did JOIN evaluation e ON e.sid=x.sid AND e.eid=x.eid WHERE x.sid=? AND x.aid=a.aid ORDER BY lx.depth LIMIT 1) eid,p.item_row,p.ordinal FROM picked p LEFT JOIN answer a ON a.sid=? AND a.aid=p.aid ORDER BY p.depth,p.item_row,p.ordinal",row[2],session,session,session,session,session);var rs=stmt.executeQuery()){while(rs.next()){var q=new LinkedHashMap<String,Object>();q.put("questionId",rs.getString(1));q.put("questionText",rs.getString(2));q.put("confirmedText",rs.getString(3));q.put("answerDurationMs",rs.getObject(4));if("FULL".equals(row[3]))q.put("feedback",rs.getString(5)==null?null:Map.of("summary","评价已完成","findings",List.of()));qs.add(q);}}
         var result=new LinkedHashMap<String,Object>();result.put("sessionId",session);result.put("savepointId",savepoint);result.put("mode",row[0]);result.put("finished",row[1]);result.put("audience",row[3]);result.put("questions",qs);
-        result.put("summaryVersion",0);result.put("summaryMarkdown",null);return result;});}
+        String summaryRef=query(db,"SELECT file_ref FROM summary_task WHERE sid=? AND save_id=?",r->r.getString(1),session,savepoint);
+        int version=summaryVersion(summaryRef);
+        String markdown;
+        try { markdown=readSummary(session,savepoint,summaryRef); }
+        catch(IOException error) { markdown=null; }
+        result.put("summaryVersion",version);result.put("summaryMarkdown",markdown);return result;});}
+
+    @Override
+    public synchronized Result updateSummary(String project, String session, String savepoint, long version,
+                                             String action, String markdown, String key) {
+        String owner = project + "/" + session;
+        String hash = digest(savepoint, version, action, markdown);
+        var task = read(db -> {
+            authorize(db, project, session);
+            var previous = receipt(db, "summary.update", owner, key, hash);
+            if (previous != null) return new SummaryChange(new Result(200, previous), null, null);
+            return query(db, """
+                    SELECT t.audience,t.state,t.file_ref,p.did FROM summary_task t JOIN savepoint_record p USING(sid,save_id)
+                    WHERE t.sid=? AND t.save_id=?
+                    """, row -> {
+                if (summaryVersion(row.getString(3)) != version) throw stale();
+                var data = Map.of("taskId", savepoint, "savepointId", savepoint, "audience", row.getString(1));
+                return new SummaryChange(new Result(202, data), row.getString(2), row.getString(4));
+            }, session, savepoint);
+        });
+        if (task == null) throw reject(404, "RESOURCE_NOT_FOUND", "STOP");
+        if (task.result.status() == 200) return task.result;
+        boolean editing = "EDIT".equals(action);
+        if (!editing && !"RETRY".equals(action)) throw reject(400, "INVALID_ARGUMENT", "STOP");
+        String newReference = editing ? publishSummaryFile(session, savepoint, Math.toIntExact(version + 1), markdown) : null;
+        write((db, now) -> {
+            if (editing) {
+                execute(db, "UPDATE summary_task SET file_ref=?,state='SUCCEEDED' WHERE sid=? AND save_id=?",
+                        newReference, session, savepoint);
+                execute(db, """
+                        UPDATE outbox SET state='CANCELLED',finished_at=max(created_at,?)
+                        WHERE sid=? AND kind='SUMMARY' AND body_ref=? AND state='PENDING'
+                        """, now, session, savepoint);
+            } else if ("FAILED".equals(task.state)) {
+                execute(db, "UPDATE summary_task SET state='PENDING' WHERE sid=? AND save_id=?", session, savepoint);
+                execute(db, """
+                        INSERT INTO outbox(sid,event_id,did,kind,dedup_key,body_ref,created_at,max_attempts)
+                        VALUES(?,?,?,'SUMMARY',?,?,?,1)
+                        """, session, id(), task.draft, id(), savepoint, now);
+            }
+            saveReceipt(db, "summary.update", owner, key, hash, task.result.data());
+            return null;
+        });
+        if (!editing && "FAILED".equals(task.state)) SUMMARIES.execute(this::drainSummaries);
+        return task.result;
+    }
+
+    private record SummaryChange(Result result, String state, String draft) {}
+    private record SummaryJob(String session, String savepoint, String audience, String event) {}
+
+    private synchronized void drainSummaries() {
+        var jobs = read(db -> {
+            var pending = new java.util.ArrayList<SummaryJob>();
+            try (var stmt = db.prepareStatement("""
+                    SELECT t.sid,t.save_id,t.audience,o.event_id FROM summary_task t
+                    JOIN outbox o ON o.sid=t.sid AND o.body_ref=t.save_id AND o.kind='SUMMARY'
+                    WHERE t.state='PENDING' AND o.state='PENDING'
+                    ORDER BY o.created_at,o.event_id
+                    """); var rows = stmt.executeQuery()) {
+                while (rows.next()) pending.add(new SummaryJob(rows.getString(1), rows.getString(2),
+                        rows.getString(3), rows.getString(4)));
+            }
+            return pending;
+        });
+        for (var job : jobs) {
+            String reference;
+            try {
+                Path marker = workspace.resolve("summary-fail-once");
+                if (fixture && Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS) && Files.deleteIfExists(marker)) {
+                    throw new IOException("Synthetic summary write failure");
+                }
+                reference = publishSummaryFile(job.session, job.savepoint, 1,
+                        generateSummary(job.session, job.savepoint, job.audience));
+            } catch (IOException | SQLException | RuntimeException error) {
+                reference = null;
+            }
+            String published = reference;
+            write((db, now) -> {
+                if (execute(db, """
+                        UPDATE outbox SET state='CLAIMED',attempt_count=attempt_count+1,claim_version=claim_version+1,
+                            worker_id='summary',claimed_at=max(created_at,?),lease_until=max(created_at,?)+60000
+                        WHERE sid=? AND event_id=? AND state='PENDING'
+                        """, now, now, job.session, job.event) == 0) return null;
+                execute(db, "UPDATE outbox SET state='RUNNING' WHERE sid=? AND event_id=?", job.session, job.event);
+                execute(db, """
+                        UPDATE outbox SET state=?,worker_id=NULL,claimed_at=NULL,lease_until=NULL,
+                            finished_at=max(created_at,?),last_error_code=? WHERE sid=? AND event_id=?
+                        """, published == null ? "FAILED" : "SUCCEEDED", now,
+                        published == null ? "SUMMARY_WRITE_FAILED" : null, job.session, job.event);
+                execute(db, "UPDATE summary_task SET state=?,file_ref=? WHERE sid=? AND save_id=? AND state='PENDING'",
+                        published == null ? "FAILED" : "SUCCEEDED", published, job.session, job.savepoint);
+                return null;
+            });
+        }
+    }
+
+    private static final java.util.regex.Pattern SUMMARY_NAME = java.util.regex.Pattern.compile(
+            "[0-9a-f-]{36}-[0-9a-f-]{36}-v([1-9][0-9]{0,8})-([a-f0-9]{64})\\.md");
+
+    private static int summaryVersion(String reference) {
+        if (reference == null) return 0;
+        var match = SUMMARY_NAME.matcher(reference);
+        return match.matches() ? Integer.parseInt(match.group(1)) : 0;
+    }
+
+    private String publishSummaryFile(String session, String savepoint, int version, String markdown) {
+        byte[] bytes = markdown.getBytes(StandardCharsets.UTF_8);
+        String reference = session + "-" + savepoint + "-v" + version + "-" + ImportFiles.sha(bytes) + ".md";
+        try {
+            Files.createDirectories(summaries);
+            Path path = summaryPath(session, savepoint, reference);
+            if (path == null) throw new IOException("Unsafe summary path");
+            if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+                    && java.util.Arrays.equals(bytes, Files.readAllBytes(path))) return reference;
+            Path temporary = Files.createTempFile(path.getParent(), "summary-", ".tmp");
+            try {
+                Files.write(temporary, bytes);
+                Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
+            return reference;
+        } catch (IOException error) {
+            throw new IllegalStateException("SUMMARY_WRITE_FAILED", error);
+        }
+    }
+
+    private Path summaryPath(String session, String savepoint, String reference) throws IOException {
+        if (summaryVersion(reference) == 0 || !reference.startsWith(session + "-" + savepoint + "-v")
+                || !Files.isDirectory(summaries, LinkOption.NOFOLLOW_LINKS)) return null;
+        Path root = summaries.toRealPath();
+        if (!root.equals(workspace.toRealPath().resolve("summaries"))) return null;
+        Path path = root.resolve(reference);
+        return Files.isSymbolicLink(path) ? null : path;
+    }
+
+    private String readSummary(String session, String savepoint, String reference) throws IOException {
+        Path path = summaryPath(session, savepoint, reference);
+        if (path == null || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 512_000) return null;
+        var match = SUMMARY_NAME.matcher(reference);
+        if (!match.matches()) return null;
+        byte[] bytes = Files.readAllBytes(path);
+        return ImportFiles.sha(bytes).equals(match.group(2)) ? new String(bytes, StandardCharsets.UTF_8) : null;
+    }
+
+    private String generateSummary(String sid,String save,String audience) throws SQLException {
+        var lines=new StringBuilder("# 检验总结\n\n");
+        try(var db=database.connect();var stmt=prepare(db,"WITH RECURSIVE layers(did,depth) AS (SELECT p.did,0 FROM savepoint_record p WHERE p.sid=? AND p.save_id=? UNION ALL SELECT parent.did,l.depth+1 FROM layers l JOIN draft child ON child.sid=? AND child.did=l.did JOIN savepoint_record sp ON sp.sid=child.sid AND sp.save_id=child.base_save_id JOIN draft parent ON parent.sid=sp.sid AND parent.did=sp.did), questions AS (SELECT q.qid,q.prompt,q.ordinal FROM question q WHERE q.sid=? AND q.did IN (SELECT did FROM layers)), picked AS (SELECT q.qid,q.prompt,q.ordinal,(SELECT a.aid FROM answer a JOIN layers l ON l.did=a.did WHERE a.sid=? AND a.qid=q.qid ORDER BY l.depth LIMIT 1) aid FROM questions q) SELECT p.prompt,a.confirmed_text,a.duration_ms FROM picked p LEFT JOIN answer a ON a.sid=? AND a.aid=p.aid ORDER BY p.ordinal",sid,save,sid,sid,sid,sid);var rows=stmt.executeQuery()){
+            int count=0;while(rows.next()){
+                count++;lines.append("## ").append(count).append("、").append(rows.getString(1)).append("\n\n");
+                if(rows.getString(2)==null) lines.append("未作答。\n\n");
+                else { lines.append("**我的回答：** ").append(rows.getString(2)).append("\n\n"); lines.append("**用时：** ").append(rows.getLong(3)).append(" 毫秒。\n\n"); }
+            }
+        }
+        if ("PROGRESS".equals(audience)) lines.append("此总结仅记录进度，不包含评价结论。\n");
+        return lines.toString();
+    }
 
     private static Map<String,Object> operationResult(String operation,String save,String base){if("SAVE".equals(operation))return Map.of("operation","SAVE","savepointId",save,"summaryTaskId",save);var value=new LinkedHashMap<String,Object>();value.put("operation","DISCARD");value.put("baseSavepointId",base);return value;}
     private static Map<String,Object> continueResult(String session,String base,String draft){return Map.of("sessionId",session,"baseSavepointId",base,"draftId",draft,"initialContentVersion",0,"initialCheckpointVersion",0);}

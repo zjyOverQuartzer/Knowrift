@@ -7,7 +7,7 @@ import ModelSettings from './ModelSettings.vue'
 import DailyCheck from './DailyCheck.vue'
 import { pendingAnswer, readCheck } from './bridge/checks'
 import { readWorkspace, retryCore, type Workspace } from './bridge/workspace'
-import { continueSession, listSessionHistory, readSavepoint, restoreDraft, type HistoryPage, type SavepointView } from './bridge/session-lifecycle'
+import { continueSession, listSessionHistory, readSavepoint, restoreDraft, updateSavedSummary, type HistoryPage, type SavepointView } from './bridge/session-lifecycle'
 
 const host = ref<HostStatus>({ state: 'checking' })
 const workspace = ref<Workspace>({ phase: 'starting', code: null, projects: [] })
@@ -28,6 +28,10 @@ const history = ref<HistoryPage>()
 const historyLoading = ref(false)
 const historyFailure = ref('')
 const viewedSavepoint = ref<SavepointView>()
+const summaryDraft = ref('')
+const summarySavedDraft = ref('')
+const summaryBusy = ref(false)
+const summaryMessage = ref('')
 const historyMode = ref(false)
 let continuation: { sessionId: string; savepointId: string; key: string } | undefined
 function enterCheck(session: string) {
@@ -57,7 +61,90 @@ async function viewSavepoint(entry: HistoryPage['items'][number]) {
   historyFailure.value = ''
   try {
     viewedSavepoint.value = await readSavepoint(project.value.projectId, entry.sessionId, entry.headSavepointId)
+    summaryDraft.value = viewedSavepoint.value.summaryMarkdown ?? ''
+    summarySavedDraft.value = summaryDraft.value
+    summaryMessage.value = ''
   } catch { historyFailure.value = '保存点暂时无法读取。' }
+}
+async function loadSummaryIntoView(replaceDraft: boolean) {
+  if (!project.value || !viewedSavepoint.value) return false
+  summaryMessage.value = ''
+  try {
+    const current = viewedSavepoint.value
+    const latest = await readSavepoint(project.value.projectId, current.sessionId, current.savepointId)
+    if (viewedSavepoint.value?.sessionId !== current.sessionId || viewedSavepoint.value?.savepointId !== current.savepointId) return false
+    viewedSavepoint.value = latest
+    summarySavedDraft.value = latest.summaryMarkdown ?? ''
+    if (replaceDraft) summaryDraft.value = summarySavedDraft.value
+    return true
+  } catch {
+    summaryMessage.value = '读取失败，请检查核心连接后重试。'
+    return false
+  }
+}
+async function reloadSummary() {
+  if (!viewedSavepoint.value || summaryBusy.value) return
+  if (summaryDraft.value !== summarySavedDraft.value &&
+      !window.confirm('当前编辑尚未保存。刷新会丢弃这些修改，是否继续？')) return
+  summaryBusy.value = true
+  try {
+    if (await loadSummaryIntoView(true)) {
+      summaryMessage.value = summaryDraft.value ? '已读取最新本地总结。' : '总结尚未生成，请稍后重试。'
+    }
+  } finally { summaryBusy.value = false }
+}
+async function saveSummary() {
+  if (!project.value || !viewedSavepoint.value || summaryBusy.value || !summaryDraft.value.trim()) return
+  summaryBusy.value = true
+  summaryMessage.value = ''
+  try {
+    await updateSavedSummary({
+      projectId: project.value.projectId, sessionId: viewedSavepoint.value.sessionId,
+      savepointId: viewedSavepoint.value.savepointId, expectedSummaryVersion: viewedSavepoint.value.summaryVersion,
+      action: 'EDIT', markdown: summaryDraft.value,
+    })
+    const savedText = summaryDraft.value
+    if (await loadSummaryIntoView(false)) {
+      summarySavedDraft.value = savedText
+      summaryDraft.value = savedText
+      summaryMessage.value = '总结已保存在本机。'
+    } else summaryMessage.value = '总结已提交，但读取新版本失败。请刷新状态核对。'
+  } catch {
+    summaryMessage.value = '保存未确认。编辑稿已保留，请刷新保存点版本后再决定是否重试。'
+    if (project.value && viewedSavepoint.value) {
+      const current = viewedSavepoint.value
+      const latest = await readSavepoint(project.value.projectId, current.sessionId, current.savepointId).catch(() => null)
+      if (latest && viewedSavepoint.value?.sessionId === current.sessionId && viewedSavepoint.value?.savepointId === current.savepointId) {
+        viewedSavepoint.value = latest
+        summarySavedDraft.value = latest.summaryMarkdown ?? ''
+      }
+    }
+  }
+  finally { summaryBusy.value = false }
+}
+async function retrySummary() {
+  if (!project.value || !viewedSavepoint.value || summaryBusy.value) return
+  summaryBusy.value = true
+  summaryMessage.value = ''
+  try {
+    await updateSavedSummary({
+      projectId: project.value.projectId, sessionId: viewedSavepoint.value.sessionId,
+      savepointId: viewedSavepoint.value.savepointId, expectedSummaryVersion: viewedSavepoint.value.summaryVersion,
+      action: 'RETRY',
+    })
+    await loadSummaryIntoView(true)
+    summarySavedDraft.value = summaryDraft.value
+  } catch {
+    summaryMessage.value = '重试未确认。当前编辑稿已保留，请刷新历史中的保存点后核对状态。'
+    if (project.value && viewedSavepoint.value) {
+      const current = viewedSavepoint.value
+      const latest = await readSavepoint(project.value.projectId, current.sessionId, current.savepointId).catch(() => null)
+      if (latest && viewedSavepoint.value?.sessionId === current.sessionId && viewedSavepoint.value?.savepointId === current.savepointId) {
+        viewedSavepoint.value = latest
+      }
+    }
+  }
+  finally { summaryBusy.value = false }
 }
 async function continueSaved(entry: HistoryPage['items'][number]) {
   if (!project.value || !entry.headSavepointId || entry.status === 'FINISHED' || entry.status === 'CHECK_RECEIPT') return
@@ -254,6 +341,20 @@ onUnmounted(() => {
                 <p v-if="question.feedback?.summary">评价：{{ question.feedback.summary }}</p>
               </li>
             </ol>
+            <section class="summary-editor" aria-label="本地 Markdown 总结">
+              <h4>本地 Markdown 总结</h4>
+              <p v-if="viewedSavepoint.audience === 'PROGRESS'" class="notice">进度版只包含已确认的回答和继续位置。</p>
+              <p v-if="!viewedSavepoint.summaryMarkdown" class="notice">总结尚未生成或生成失败，可单独重试。</p>
+              <label for="saved-summary">编辑总结</label>
+              <textarea id="saved-summary" v-model="summaryDraft" aria-label="编辑总结" rows="12" maxlength="48000"
+                        placeholder="总结生成后可在此编辑。" />
+              <div class="project-actions">
+                <button type="button" :disabled="summaryBusy" @click="reloadSummary">刷新总结状态</button>
+                <button type="button" :disabled="summaryBusy || !summaryDraft.trim()" @click="saveSummary">保存总结</button>
+                <button type="button" class="secondary" :disabled="summaryBusy" @click="retrySummary">重试生成总结</button>
+              </div>
+              <p v-if="summaryMessage" role="status">{{ summaryMessage }}</p>
+            </section>
           </article>
         </section>
       </template>

@@ -19,7 +19,7 @@
     "allow-check-clock",
     "allow-retry-evaluation",
     "allow-progress-check",
-    "allow-retry-receipt", "allow-list-session-history", "allow-read-session-savepoint",
+    "allow-retry-receipt", "allow-list-session-history", "allow-read-session-savepoint", "allow-update-session-summary",
     "allow-close-session-draft", "allow-restore-session-draft", "allow-continue-session",
     "allow-read-session-operation-receipt",
     "allow-submit-answer",

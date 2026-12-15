@@ -103,6 +103,25 @@ export const readSavepoint = async (projectId: string, sessionId: string, savepo
     'read_session_savepoint', { projectId, session: sessionId, savepoint: savepointId },
   ))
 
+export const updateSavedSummary = async (command: {
+  projectId: string
+  sessionId: string
+  savepointId: string
+  expectedSummaryVersion: number
+  action: 'EDIT' | 'RETRY'
+  markdown?: string
+}) => unwrap(await invoke<Record<string, unknown> | { data: Record<string, unknown> }>(
+  'update_session_summary', { session: command.sessionId, body: {
+    requestId: crypto.randomUUID(),
+    idempotencyKey: crypto.randomUUID(),
+    projectId: command.projectId,
+    savepointId: command.savepointId,
+    expectedSummaryVersion: command.expectedSummaryVersion,
+    action: command.action,
+    ...(command.action === 'EDIT' ? { markdown: command.markdown } : {}),
+  } },
+))
+
 export const closeDraft = async (command: CloseDraftCommand) =>
   unwrap(await invoke<CloseResult | { data: CloseResult }>('close_session_draft', { session: command.sessionId, body: {
     requestId: crypto.randomUUID(), idempotencyKey: command.idempotencyKey, projectId: command.projectId,

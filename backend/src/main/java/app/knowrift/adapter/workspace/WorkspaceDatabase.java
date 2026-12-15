@@ -149,7 +149,7 @@ public final class WorkspaceDatabase {
         var json = new tools.jackson.databind.json.JsonMapper();
         boolean fixture = "1".equals(System.getenv("KNOWRIFT_DEV_CHECK_FIXTURE"))
                 && directory.toString().equals(System.getenv("KNOWRIFT_DEV_WORKSPACE"));
-        return new WorkspaceChecks(this, new ImportFiles(directory, instance, token, json), fixture);
+        return new WorkspaceChecks(this, new ImportFiles(directory, instance, token, json), directory, fixture);
     }
 
     public Materials materials(String instance, String token) {

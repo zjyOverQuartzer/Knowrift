@@ -224,6 +224,7 @@ mod tests {
                 "allow-retry-receipt",
                 "allow-list-session-history",
                 "allow-read-session-savepoint",
+                "allow-update-session-summary",
                 "allow-close-session-draft",
                 "allow-restore-session-draft",
                 "allow-continue-session",
@@ -484,6 +485,19 @@ pub async fn read_session_savepoint(
             &[("projectId", &project_id)],
             None,
         )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_session_summary(
+    state: tauri::State<'_, Workspace>,
+    session: String,
+    body: Value,
+) -> Result<Value, String> {
+    let core = state.client()?;
+    run_material(move || {
+        core.material_request(&["sessions", &session, "summary-actions"], &[], Some(body))
     })
     .await
 }

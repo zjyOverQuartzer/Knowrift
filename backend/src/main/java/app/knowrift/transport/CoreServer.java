@@ -242,6 +242,17 @@ public final class CoreServer implements AutoCloseable {
             }
             if (parts.length != 5) throw missing();
             var sid = identifier(decode(parts[3]));
+            if ("summary-actions".equals(parts[4])) {
+                var action = field(node, "action");
+                if ("EDIT".equals(action)) {
+                    fields(node, "requestId", "idempotencyKey", "projectId", "savepointId", "expectedSummaryVersion", "action", "markdown");
+                } else if ("RETRY".equals(action)) {
+                    fields(node, "requestId", "idempotencyKey", "projectId", "savepointId", "expectedSummaryVersion", "action");
+                } else throw invalid();
+                var markdown = "EDIT".equals(action) ? node.path("markdown").stringValue("") : null;
+                if ("EDIT".equals(action) && (markdown == null || markdown.isBlank() || markdown.length() > 48_000)) throw invalid();
+                return checks.updateSummary(project, sid, field(node, "savepointId"), numeric(node, "expectedSummaryVersion"), action, markdown, key);
+            }
             if ("answers".equals(parts[4])) return receiveAnswer(node, project, sid, key);
             var identity = identity(node, project, sid);
             Checks.Result result;
