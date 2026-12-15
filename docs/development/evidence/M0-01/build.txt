@@ -1,0 +1,195 @@
+runId=20261215-080851-140558 action=build root=<root>
+[.] java.exe -version
+exit=0 expected=0
+[.] mvn.cmd -version
+exit=0 expected=0
+[.] node.exe -v
+exit=0 expected=0
+[desktop] npm.cmd -v
+exit=0 expected=0
+[.] "<ProgramFiles(x86)>\Microsoft Visual Studio\Installer\vswhere.exe" -utf8 -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+exit=0 expected=0
+[desktop\src-tauri] rustc.exe -Vv
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe -V
+exit=0 expected=0
+[desktop\src-tauri] rustfmt.exe -V
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe clippy -V
+exit=0 expected=0
+[.] git.exe --no-optional-locks rev-parse HEAD
+exit=0 expected=0
+Working tree inputs, including local changes. See inputs.sha256.
+Input manifest SHA256 545e492e6acfc31a94b949188a00d32a65a339e9a19b7831c1d8c8581c193eaf files=50
+[.] mvn.cmd -B -ntp -f backend/pom.xml clean verify
+[INFO] Tests run: 25, Failures: 0, Errors: 0, Skipped: 0
+exit=0 expected=0
+[.] java.exe -jar <root>\backend\target\knowrift-core.jar --self-check
+KNOWRIFT_SELF_CHECK_OK mode=simulated
+exit=0 expected=0
+[.] java.exe -jar <root>\backend\target\knowrift-core.jar --unsupported
+exit=2 expected=2
+[.] <root>\workers\.venv\Scripts\python.exe -B -X utf8 -V
+exit=0 expected=0
+[workers] <root>\workers\.venv\Scripts\python.exe -B -X utf8 -m unittest discover -s tests -v
+Ran 6 tests in 0.264s
+exit=0 expected=0
+[workers] <root>\workers\.venv\Scripts\python.exe -B -X utf8 -m knowrift_worker --self-check
+KNOWRIFT_WORKER_SELF_CHECK_OK protocol=1.0 mode=offline
+exit=0 expected=0
+[desktop] npm.cmd ci --prefer-offline
+exit=0 expected=0
+[desktop] npm.cmd test
+      Tests  5 passed (5)
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe fmt -- --check
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe clippy --locked --all-targets -- -D warnings
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe test --locked
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0 expected=0
+[desktop] npm.cmd run tauri -- build --ci --no-bundle -- --locked
+exit=0 expected=0
+[.] mvn.cmd -B -ntp -f backend/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.10.0:list -DoutputAbsoluteArtifactFilename=true -DoutputFile=<root>\artifacts\M0-01\20261215-080851-140558\maven-list.txt
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe metadata --format-version=1 --locked --offline --filter-platform x86_64-pc-windows-msvc
+exit=0 expected=0
+Inventory: 347 rows, 0 missing declarations
+SHA256 47cb2bccab18870921b54bcec65b2957b83fcde4d91e19fd31d443f53ae1b1e9 backend\target\knowrift-core.jar bytes=20328430
+SHA256 cd638a71bc74e9b0df48d498d0d5f7102f1bce3b8c927e37e1faaae6f56a517b desktop\src-tauri\target\release\knowrift.exe bytes=8408064
+PASS build 2026-12-15T08:12:42.957716+08:00
+
+runId=20261215-081258-157518 action=check root=<root>
+[.] java.exe -version
+exit=0 expected=0
+[.] mvn.cmd -version
+exit=0 expected=0
+[.] node.exe -v
+exit=0 expected=0
+[desktop] npm.cmd -v
+exit=0 expected=0
+[.] "<ProgramFiles(x86)>\Microsoft Visual Studio\Installer\vswhere.exe" -utf8 -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+exit=0 expected=0
+[desktop\src-tauri] rustc.exe -Vv
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe -V
+exit=0 expected=0
+[desktop\src-tauri] rustfmt.exe -V
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe clippy -V
+exit=0 expected=0
+[.] git.exe --no-optional-locks rev-parse HEAD
+exit=0 expected=0
+Working tree inputs, including local changes. See inputs.sha256.
+Input manifest SHA256 545e492e6acfc31a94b949188a00d32a65a339e9a19b7831c1d8c8581c193eaf files=50
+[.] mvn.cmd -B -ntp -f backend/pom.xml clean verify
+[INFO] Tests run: 25, Failures: 0, Errors: 0, Skipped: 0
+exit=0 expected=0
+[.] java.exe -jar <root>\backend\target\knowrift-core.jar --self-check
+KNOWRIFT_SELF_CHECK_OK mode=simulated
+exit=0 expected=0
+[.] java.exe -jar <root>\backend\target\knowrift-core.jar --unsupported
+exit=2 expected=2
+[.] <root>\workers\.venv\Scripts\python.exe -B -X utf8 -V
+exit=0 expected=0
+[workers] <root>\workers\.venv\Scripts\python.exe -B -X utf8 -m unittest discover -s tests -v
+Ran 6 tests in 0.259s
+exit=0 expected=0
+[workers] <root>\workers\.venv\Scripts\python.exe -B -X utf8 -m knowrift_worker --self-check
+KNOWRIFT_WORKER_SELF_CHECK_OK protocol=1.0 mode=offline
+exit=0 expected=0
+[desktop] npm.cmd ci --prefer-offline
+exit=0 expected=0
+[desktop] npm.cmd test
+      Tests  5 passed (5)
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe fmt -- --check
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe clippy --locked --all-targets -- -D warnings
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe test --locked
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0 expected=0
+[desktop] npm.cmd run build
+exit=0 expected=0
+SHA256 a422bbc5314aa7b8a89cf18ff059aa5b305bdc0ebfce78d1b4b573ab27d4d96b backend\target\knowrift-core.jar bytes=20328430
+PASS check 2026-12-15T08:14:47.434363+08:00
+
+runId=20261215-080838-439067 action=build root=<root>
+[.] java.exe -version
+exit=0 expected=0
+[.] mvn.cmd -version
+exit=0 expected=0
+[.] node.exe -v
+exit=0 expected=0
+[desktop] npm.cmd -v
+exit=0 expected=0
+[.] "<ProgramFiles(x86)>\Microsoft Visual Studio\Installer\vswhere.exe" -utf8 -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+exit=0 expected=0
+[desktop\src-tauri] rustc.exe -Vv
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe -V
+exit=0 expected=0
+[desktop\src-tauri] rustfmt.exe -V
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe clippy -V
+exit=0 expected=0
+Source copy without Git history. See inputs.sha256.
+Input manifest SHA256 545e492e6acfc31a94b949188a00d32a65a339e9a19b7831c1d8c8581c193eaf files=50
+[.] mvn.cmd -B -ntp -f backend/pom.xml clean verify
+[INFO] Tests run: 25, Failures: 0, Errors: 0, Skipped: 0
+exit=0 expected=0
+[.] java.exe -jar "<root>\backend\target\knowrift-core.jar" --self-check
+KNOWRIFT_SELF_CHECK_OK mode=simulated
+exit=0 expected=0
+[.] java.exe -jar "<root>\backend\target\knowrift-core.jar" --unsupported
+exit=2 expected=2
+[.] "<root>\workers\.venv\Scripts\python.exe" -B -X utf8 -V
+exit=0 expected=0
+[workers] "<root>\workers\.venv\Scripts\python.exe" -B -X utf8 -m unittest discover -s tests -v
+Ran 6 tests in 0.264s
+exit=0 expected=0
+[workers] "<root>\workers\.venv\Scripts\python.exe" -B -X utf8 -m knowrift_worker --self-check
+KNOWRIFT_WORKER_SELF_CHECK_OK protocol=1.0 mode=offline
+exit=0 expected=0
+[desktop] npm.cmd ci --prefer-offline
+exit=0 expected=0
+[desktop] npm.cmd test
+      Tests  5 passed (5)
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe fmt -- --check
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe clippy --locked --all-targets -- -D warnings
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe test --locked
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit=0 expected=0
+[desktop] npm.cmd run tauri -- build --ci --no-bundle -- --locked
+exit=0 expected=0
+[.] mvn.cmd -B -ntp -f backend/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.10.0:list -DoutputAbsoluteArtifactFilename=true "-DoutputFile=<root>\artifacts\M0-01\20261215-080838-439067\maven-list.txt"
+exit=0 expected=0
+[desktop\src-tauri] cargo.exe metadata --format-version=1 --locked --offline --filter-platform x86_64-pc-windows-msvc
+exit=0 expected=0
+Inventory: 347 rows, 0 missing declarations
+SHA256 47cb2bccab18870921b54bcec65b2957b83fcde4d91e19fd31d443f53ae1b1e9 backend\target\knowrift-core.jar bytes=20328430
+SHA256 f79260083bc54f83037e2564dabf1a9d68bb978a4b72ab7003cf4e76247cc1c2 desktop\src-tauri\target\release\knowrift.exe bytes=8408064
+PASS build 2026-12-15T08:20:01.677492+08:00
+
+app=<root>\desktop\src-tauri\target\release\knowrift.exe pid=29720 title=知隙 · Knowrift handle=919580
+visible=知隙 · Knowrift / 知隙 · Knowrift - Web 内容 / 知隙 · Knowrift / 知隙 / Knowrift / 桌面自检 / 桌面自检 / 本次检查仅在本机运行，无需模型或密钥。 / 前端页面 / 前端页面 / 已加载 / 桌面宿主 / 桌面宿主 / 已响应 · v0.1.0 / Java 核心 / Java 核心 / 尚未接入 / 工作进程 / 工作进程 / 未启动 / 重新检查 / 上次检查 08:20:55
+client=1290x840 scale=1.5
+element 知隙 : left=123 top=65 width=82 height=52
+element Knowrift : left=55 top=143 width=306 height=89
+element 桌面自检 : left=555 top=128 width=645 height=58
+element 前端页面 : left=555 top=305 width=97 height=31
+element 已加载 : left=1136 top=307 width=64 height=27
+element 桌面宿主 : left=555 top=386 width=97 height=31
+element 已响应 · v0.1.0 : left=1060 top=388 width=140 height=27
+element Java 核心 : left=555 top=467 width=108 height=31
+element 尚未接入 : left=1115 top=469 width=85 height=27
+element 工作进程 : left=555 top=548 width=97 height=31
+element 未启动 : left=1136 top=550 width=64 height=27
+element 重新检查 : left=555 top=649 width=185 height=63
+retry 上次检查 08:20:55 => 上次检查 08:20:56
+desktopExit=0

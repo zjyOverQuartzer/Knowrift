@@ -1,0 +1,33 @@
+runId=20261215-080851-140558
+visible=知隙 · Knowrift / 知隙 · Knowrift - Web 内容 / 知隙 · Knowrift / 知隙 / Knowrift / 桌面自检 / 桌面自检 / 本次检查仅在本机运行，无需模型或密钥。 / 前端页面 / 前端页面 / 已加载 / 桌面宿主 / 桌面宿主 / 已响应 · v0.1.0 / Java 核心 / Java 核心 / 尚未接入 / 工作进程 / 工作进程 / 未启动 / 重新检查 / 上次检查 08:15:44
+client=1290x840 scale=1.5
+element 知隙 : left=123 top=65 width=82 height=52
+element Knowrift : left=55 top=143 width=306 height=89
+element 桌面自检 : left=555 top=128 width=645 height=58
+element 前端页面 : left=555 top=305 width=97 height=31
+element 已加载 : left=1136 top=307 width=64 height=27
+element 桌面宿主 : left=555 top=386 width=97 height=31
+element 已响应 · v0.1.0 : left=1060 top=388 width=140 height=27
+element Java 核心 : left=555 top=467 width=108 height=31
+element 尚未接入 : left=1115 top=469 width=85 height=27
+element 工作进程 : left=555 top=548 width=97 height=31
+element 未启动 : left=1136 top=550 width=64 height=27
+element 重新检查 : left=555 top=649 width=185 height=63
+retry 上次检查 08:15:44 => 上次检查 08:15:47
+desktopExit=0
+visible=知隙 · Knowrift / 知隙 · Knowrift - Web 内容 / 知隙 · Knowrift / 知隙 / Knowrift / 桌面自检 / 桌面自检 / 本次检查仅在本机运行，无需模型或密钥。 / 前端页面 / 前端页面 / 已加载 / 桌面宿主 / 桌面宿主 / 已响应 · v0.1.0 / Java 核心 / Java 核心 / 尚未接入 / 工作进程 / 工作进程 / 未启动 / 重新检查 / 上次检查 08:15:01
+client=788x739 scale=1.5
+element 知隙 : left=130 top=27 width=64 height=41
+element Knowrift : left=217 top=26 width=143 height=42
+element 桌面自检 : left=63 top=170 width=663 height=49
+element 前端页面 : left=63 top=311 width=97 height=31
+element 已加载 : left=662 top=313 width=64 height=27
+element 桌面宿主 : left=63 top=380 width=97 height=31
+element 已响应 · v0.1.0 : left=587 top=382 width=139 height=27
+element Java 核心 : left=63 top=449 width=108 height=31
+element 尚未接入 : left=641 top=451 width=85 height=27
+element 工作进程 : left=63 top=518 width=97 height=31
+element 未启动 : left=662 top=520 width=64 height=27
+element 重新检查 : left=63 top=601 width=185 height=63
+retry 上次检查 08:15:01 => 上次检查 08:15:03
+desktopExit=0

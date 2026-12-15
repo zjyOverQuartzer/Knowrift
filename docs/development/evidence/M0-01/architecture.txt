@@ -1,0 +1,29 @@
+runId=20261215-080851-140558
+mvn.cmd -B -ntp -f backend/pom.xml clean verify
+exit=0
+ALLOWED [shared.Identity, session.api.SessionCommands, session.port.Store, assessment.api.Result, assessment.internal.domain.Score, assessment.internal.application.Evaluator, session.internal.domain.Policy, session.internal.application.Service, adapter.session.sqlite.StoreImpl, adapter.agent.springai.Model]
+REJECTED DEP-01 app.knowrift.session.internal.application.Shortcut -> app.knowrift.assessment.internal.domain.Score
+REJECTED DEP-02 app.knowrift.session.internal.application.Coupled -> app.knowrift.adapter.session.sqlite.StoreImpl
+REJECTED DEP-03 app.knowrift.assessment.api.Leak -> app.knowrift.assessment.internal.domain.Score
+REJECTED DEP-03 app.knowrift.assessment.api.Param -> app.knowrift.assessment.internal.domain.Score
+REJECTED DEP-04 app.knowrift.session.internal.application.Jdbc -> java.sql.Connection
+REJECTED DEP-04 app.knowrift.session.internal.application.Pool -> javax.sql.DataSource
+REJECTED DEP-05 app.knowrift.agent.internal.application.Provider -> org.springframework.ai.chat.model.ChatModel
+REJECTED DEP-06 app.knowrift.session.internal.domain.Reversed -> app.knowrift.session.internal.application.Service
+REJECTED DEP-07 app.knowrift.shared.Intruder -> app.knowrift.session.api.SessionCommands
+REJECTED DEP-08 Cycle detected: Slice assessment ->
+                Slice session ->
+                Slice assessment
+  1. Dependencies of Slice assessment
+    - Method <app.knowrift.assessment.api.Cycle.previous()> has return type <app.knowrift.session.api.SessionCommands> in (Cycle.java:0)
+  2. Dependencies of Slice session
+    - Field <app.knowrift.session.internal.application.Service.result> has type <app.knowrift.assessment.api.Result> in (Service.java:0)
+REJECTED DEP-09 app.knowrift.assessment.internal.application.Advance -> app.knowrift.session.api.SessionCommands
+REJECTED DEP-10 app.knowrift.reporting.internal.application.DirectStore -> app.knowrift.session.port.Store
+
+Separate temporary backend copy with an injected production violation
+mvn.cmd -B -ntp -Dtest=ArchitectureTest test
+exit=1 (expected)
+org.opentest4j.AssertionFailedError: DEP-05 app.knowrift.agent.internal.application.IllegalDependency -> org.springframework.ai.chat.model.ChatModel ==> expected: <true> but was: <false>
+[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0
+[INFO] BUILD FAILURE

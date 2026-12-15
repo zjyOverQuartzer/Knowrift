@@ -1,0 +1,2 @@
+# Run evidence is verified by SHA-256 of original bytes.
+evidence/** -text whitespace=cr-at-eol
