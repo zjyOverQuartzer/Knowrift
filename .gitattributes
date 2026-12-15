@@ -1,0 +1,15 @@
+/.editorconfig text eol=lf
+/.gitattributes text eol=lf
+/.gitignore text eol=crlf
+# Preserve the exact bytes used by the frozen manifests.
+docs/require_docs/** -text
+docs/design_docs/** -text
+docs/plan_docs/** -text
+
+/backend/** text=auto eol=lf
+/desktop/** text=auto eol=lf
+/workers/** text=auto eol=lf
+/scripts/*.ps1 text eol=crlf
+/scripts/*.py text eol=lf
+/desktop/src-tauri/icons/*.ico binary
+/desktop/src-tauri/icons/*.png binary
