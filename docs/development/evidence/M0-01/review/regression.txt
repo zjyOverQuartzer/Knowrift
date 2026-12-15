@@ -1,0 +1,28 @@
+Isolated backend copies. Synthetic data only.
+Original source with two invalid production classes and a local configuration marker
+mvn.cmd -B -ntp -o -f backend/pom.xml clean verify
+[INFO] Tests run: 25, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+exit=0
+BOOT-INF/classes/application-local.yml present
+
+New regression cases against original rules
+mvn.cmd -o -ntp -B -f backend/pom.xml -Dtest=ArchitectureRulesTest test
+java.lang.AssertionError: Expected DEP-03 session.port.ExposedPolicy -> session.internal.domain.Policy, got []
+java.lang.AssertionError: Expected DEP-10 reporting.internal.application.Mutate -> session.api.SessionCommands, got []
+[INFO] BUILD FAILURE
+exit=1 (expected)
+
+Fixed rules, same two invalid production classes
+mvn.cmd -B -ntp -o -f backend/pom.xml clean test -Dtest=ArchitectureTest
+DEP-03 app.knowrift.session.port.AnswerStore -> app.knowrift.session.internal.domain.Answer
+DEP-10 app.knowrift.reporting.internal.application.Report -> app.knowrift.session.api.SessionCommands ==> expected: <true> but was: <false>
+[INFO] BUILD FAILURE
+exit=1 (expected)
+
+Fixed POM, local marker present, valid classes
+mvn.cmd -B -ntp -o -f backend/pom.xml clean verify
+[INFO] Tests run: 27, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+exit=0
+BOOT-INF/classes/application.yml present, BOOT-INF/classes/application-local.yml absent

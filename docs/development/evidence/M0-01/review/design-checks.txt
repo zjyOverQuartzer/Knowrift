@@ -1,0 +1,26 @@
+Frozen design checks from clean source 8a2f1d1
+SQLite 3.53.2 via Miniconda Python
+python -B -X utf8 知隙会话数据库回归_V1.0.py
+3.53.2 [('index', 26), ('table', 51), ('trigger', 154)]
+wrong rubric rejected FINDING_ITEM_MISMATCH
+failed attempt rejected ATTEMPT_NOT_COMPLETED
+saved update rejected INVALID_DRAFT_WRITE
+discarded insert rejected DRAFT_NOT_ACTIVE
+wrong save point rejected FOREIGN KEY constraint failed
+Outbox transition, fencing, recovery and rollback checks passed.
+Answer evidence, replay, budget and interruption checks passed.
+Revision isolation, rollback, graph ordering and synthetic retrieval examples passed.
+Transcription identity, recovery, expiry and cleanup queue checks passed.
+Resource profile, priority aging, yield, release and rollback checks passed.
+Rejected: 143 including 5 previous gaps. Positive paths and integrity checks passed.
+['CALL_NOT_ADMISSIBLE', 'success'] (5, 2)
+V1.0 checkpoint, continuation, summaries, grant and restore publication passed. Additional rejections: 19
+exit=0
+
+Python 3.12 venv, jsonschema 4.26.0, openapi-pydantic 0.5.1
+python -B -X utf8 知隙通信契约回归_V1.0.py
+Presentation contract, feedback, timing, idempotency and restore checks passed.
+V1.0 visible view, voice gates, continuation and summary masks passed.
+OpenAPI parsed: 31 operations, 67 schemas, 111 example checks
+SSE replay, scope reset, UTF-8 framing, cancellation and document checks passed.
+exit=0
