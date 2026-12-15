@@ -1,0 +1,71 @@
+import { invoke } from '@tauri-apps/api/core'
+
+export type Project = { projectId: string; name: string }
+export type Scope = {
+  scopeVersion: number
+  ready: string[]
+  pending: string[]
+  excluded: string[]
+  mastered: number
+  total: number
+  scopeRef: string
+}
+export type Material = {
+  revisionId: string
+  displayName: string
+  state: 'QUEUED' | 'SUCCEEDED' | 'PARTIAL' | 'FAILED'
+  reason: string | null
+}
+export type ProjectMaterials = { scope: Scope; materials: Material[] }
+export type Original = {
+  revisionId: string
+  displayName: string
+  reason: string | null
+  nextPage: string | null
+  fragments: { fragmentId: string; headingPath: string[]; lineStart: number; lineEnd: number; body: string }[]
+}
+
+export const createProject = (name: string, idempotencyKey: string) =>
+  invoke<Project>('create_project', { name, idempotencyKey })
+
+export const projectMaterials = (projectId: string) =>
+  invoke<ProjectMaterials>('project_materials', { projectId })
+
+export const pickMaterial = (projectId: string) =>
+  invoke<{ taskId: string; revisionId: string } | null>('pick_material', { projectId })
+
+export const readImportTask = (projectId: string, taskId: string) =>
+  invoke<{ state: Material['state']; reason?: string }>('read_import_task', { projectId, taskId })
+
+export const selectScope = (projectId: string, expectedScopeVersion: number, materialRevisionIds: string[], idempotencyKey: string) =>
+  invoke<Scope>('select_material_scope', { projectId, expectedScopeVersion, materialRevisionIds, idempotencyKey })
+
+export const readOriginal = (projectId: string, revisionId: string, scopeVersion: number, page?: string) =>
+  invoke<Original>('read_material_original', { projectId, revisionId, scopeVersion, page })
+
+export function materialMessage(error: unknown): string {
+  const value = String(error)
+  if (value.startsWith('IMAGE_REFERENCES_UNPROCESSED:')) {
+    return '图片引用尚未处理，所在行 ' + value.slice(value.indexOf('[') + 1, -1)
+  }
+  const messages: Record<string, string> = {
+    INVALID_ARGUMENT: '输入无效，请检查名称或选择。',
+    STALE_VERSION: '范围已变化，请刷新项目后重新选择。',
+    CONTENT_CONFLICT: '当前操作与已登记的内容不一致，请刷新项目。',
+    TASK_STALE: '部分资料尚不能使用，请刷新项目。',
+    RESOURCE_NOT_FOUND: '当前项目或范围内没有该资料，请刷新项目。',
+    INVALID_FILE_SIZE: '请选择非空且不超过 10,000,000 字节的文件。',
+    SOURCE_COPY_MISMATCH: '文件在读取期间发生变化，请重新选择。',
+    UNSUPPORTED_FILE_TYPE: '请选择 Markdown（.md 或 .markdown）文件。',
+    INVALID_UTF8_MARKDOWN: '无法读取文件，请另存为 UTF-8 后导入。',
+    EMPTY_OR_INVALID_MARKDOWN: '文件没有可使用的 Markdown 正文。',
+    MANAGED_COPY_MISMATCH: '受管副本核验失败，请重新导入。',
+    FILE_NOT_AUTHORIZED: '文件授权已失效，请重新选择。',
+    SOURCE_UNAVAILABLE: '无法读取所选文件，请确认它位于本机且未被占用。',
+    FILE_PICKER_UNAVAILABLE: '无法打开系统文件选择器。',
+    IMPORT_CONFIRMATION_PENDING: '导入结果待确认。再次点击选择文件会先确认本次导入。',
+    IMPORT_IN_PROGRESS: '已有文件选择正在进行。',
+    PROCESSING_UNAVAILABLE: '处理多次失败，请重新导入。',
+  }
+  return messages[value] ?? '操作未确认，请刷新项目后重试。'
+}

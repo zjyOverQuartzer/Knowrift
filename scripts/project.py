@@ -15,6 +15,7 @@ import winreg
 from zipfile import ZipFile
 
 from dependencies import write_inventory
+from verify_core import jar_probe, verify_frozen_files, verify_initialization_schema
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop"
@@ -24,7 +25,7 @@ JAR = ROOT / "backend/target/knowrift-core.jar"
 EXE = RUST / "target/release/knowrift.exe"
 PYTHON = WORKERS / ".venv/Scripts/python.exe"
 PROGRAMS = Path(os.environ["ProgramFiles(x86)"])
-OUTPUT = ROOT / "artifacts/M0-01"
+OUTPUT = ROOT / "artifacts/M0-02"
 MAVEN = ("mvn.cmd", "-B", "-ntp", "-f", "backend/pom.xml")
 LOCAL_CONFIGS = {"application-local.yml", "application-local.yaml", "application-local.properties"}
 
@@ -133,7 +134,7 @@ def record_inputs(run):
     else:
         print("Source copy without Git history. See inputs.sha256.")
     patterns = (
-        ".editorconfig", ".gitignore", ".gitattributes", "scripts/*.ps1", "scripts/*.py",
+        ".editorconfig", ".gitignore", ".gitattributes", "scripts/*.ps1", "scripts/*.py", "scripts/fixtures/*.java",
         "backend/pom.xml", "backend/application-local.example.yml", "backend/src/**/*",
         "desktop/.npmrc", "desktop/*.json", "desktop/*.ts", "desktop/index.html",
         "desktop/src/**/*", "desktop/tests/**/*", "desktop/src-tauri/*.toml",
@@ -190,6 +191,9 @@ def check(build, run):
     status = command("java.exe", "-jar", str(JAR), "--self-check")
     require("KNOWRIFT_SELF_CHECK_OK mode=simulated" in status, "JAR did not confirm simulation")
     command("java.exe", "-jar", str(JAR), "--unsupported", expected=2)
+    verify_frozen_files()
+    verify_initialization_schema()
+    jar_probe(run)
     if not PYTHON.exists():
         venv.create(WORKERS / ".venv", with_pip=False)
     python = (str(PYTHON), "-B", "-X", "utf8")
@@ -200,12 +204,27 @@ def check(build, run):
     command("npm.cmd", "test", cwd=DESKTOP)
     command("cargo.exe", "fmt", "--", "--check", cwd=RUST)
     command("cargo.exe", "clippy", "--locked", "--all-targets", "--", "-D", "warnings", cwd=RUST)
-    command("cargo.exe", "test", "--locked", cwd=RUST)
+    classpath_file = run / "fixture-classpath.txt"
+    command(*MAVEN, "org.apache.maven.plugins:maven-dependency-plugin:3.10.0:build-classpath",
+            f"-Dmdep.outputFile={classpath_file}")
+    os.environ["KNOWRIFT_TEST_CORE_CLASSPATH"] = os.pathsep.join((
+        str(ROOT / "backend/target/test-classes"), str(ROOT / "backend/target/classes"),
+        classpath_file.read_text(encoding="utf-8").strip(),
+    ))
+    try:
+        command("cargo.exe", "test", "--locked", cwd=RUST)
+    finally:
+        os.environ.pop("KNOWRIFT_TEST_CORE_CLASSPATH", None)
     if build:
         # Tauri runs the same npm build through beforeBuildCommand.
         command("npm.cmd", "run", "tauri", "--", "build", "--ci", "--no-bundle", "--", "--locked",
                 cwd=DESKTOP)
         inventory(run)
+        java = Path(os.environ["JAVA_HOME"]) / "bin/java.exe"
+        for directory in [EXE.parent, run]:
+            shutil.copyfile(JAR, directory / JAR.name)
+            (directory / "dev-java.txt").write_text(str(java) + "\n", encoding="utf-8")
+        shutil.copyfile(EXE, run / EXE.name)
     else:
         command("npm.cmd", "run", "build", cwd=DESKTOP)
     for path in ([JAR, EXE] if build else [JAR]):

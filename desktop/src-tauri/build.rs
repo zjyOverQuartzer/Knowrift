@@ -1,5 +1,40 @@
 fn main() {
-    let manifest = tauri_build::AppManifest::new().commands(&["host_version"]);
+    let manifest = tauri_build::AppManifest::new().commands(&[
+        "host_version",
+        "workspace_state",
+        "retry_core",
+        "create_project",
+        "project_materials",
+        "pick_material",
+        "read_import_task",
+        "select_material_scope",
+        "read_material_original",
+        "start_check",
+        "read_check",
+        "present_check",
+        "edit_check",
+        "follow_check",
+        "check_items",
+        "check_clock",
+        "submit_answer",
+        "answer_receipt",
+        "pending_answer",
+        "pause_check_clock",
+        "retry_evaluation",
+        "progress_check",
+        "retry_receipt",
+        "list_session_history",
+        "read_session_savepoint",
+        "close_session_draft",
+        "restore_session_draft",
+        "continue_session",
+        "read_session_operation_receipt",
+        "read_model_settings",
+        "save_model_settings",
+        "enable_model_probe",
+        "test_model_connection",
+        "read_model_probe_receipt",
+    ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("Failed to build Knowrift desktop resources");
 }

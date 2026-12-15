@@ -1,6 +1,31 @@
 {
   "identifier": "self-check",
-  "description": "Only the main local window may read the desktop host version.",
+  "description": "Only the main local window may operate the workspace and project materials.",
   "windows": ["main"],
-  "permissions": ["allow-host-version"]
+  "permissions": [
+    "allow-host-version", "allow-workspace-state", "allow-retry-core",
+    "allow-create-project",
+    "allow-project-materials",
+    "allow-pick-material",
+    "allow-read-import-task",
+    "allow-select-material-scope",
+    "allow-read-material-original",
+    "allow-start-check",
+    "allow-read-check",
+    "allow-present-check",
+    "allow-edit-check",
+    "allow-follow-check",
+    "allow-check-items",
+    "allow-check-clock",
+    "allow-retry-evaluation",
+    "allow-progress-check",
+    "allow-retry-receipt", "allow-list-session-history", "allow-read-session-savepoint",
+    "allow-close-session-draft", "allow-restore-session-draft", "allow-continue-session",
+    "allow-read-session-operation-receipt",
+    "allow-submit-answer",
+    "allow-answer-receipt",
+    "allow-pending-answer",
+    "allow-pause-check-clock",
+    "allow-read-model-settings", "allow-save-model-settings", "allow-enable-model-probe", "allow-test-model-connection", "allow-read-model-probe-receipt"
+  ]
 }

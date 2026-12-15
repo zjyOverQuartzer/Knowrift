@@ -11,5 +11,6 @@ docs/plan_docs/** -text
 /workers/** text=auto eol=lf
 /scripts/*.ps1 text eol=crlf
 /scripts/*.py text eol=lf
+/scripts/fixtures/*.java text eol=lf
 /desktop/src-tauri/icons/*.ico binary
 /desktop/src-tauri/icons/*.png binary

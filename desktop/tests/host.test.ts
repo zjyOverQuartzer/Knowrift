@@ -38,7 +38,8 @@ test('an unresponsive host can be retried', async () => {
 
 test('initial render never claims application readiness', async () => {
   const page = await renderToString(createSSRApp(App))
-  expect(page).toContain('尚未接入')
+  expect(page).toContain('正在启动')
+  expect(page).not.toContain('工作区已就绪')
   expect(page).toContain('未启动')
   expect(page).not.toContain('已响应')
 })
