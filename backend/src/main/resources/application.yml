@@ -1,0 +1,7 @@
+spring:
+  main:
+    banner-mode: "off"
+    web-application-type: none
+knowrift:
+  model:
+    mode: simulated

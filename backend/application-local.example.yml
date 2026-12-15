@@ -1,0 +1,4 @@
+# M0-01 accepts only this in-memory configuration. No endpoint or credentials.
+knowrift:
+  model:
+    mode: simulated
