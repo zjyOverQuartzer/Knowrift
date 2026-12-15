@@ -1,0 +1,6 @@
+{
+  "identifier": "self-check",
+  "description": "Only the main local window may read the desktop host version.",
+  "windows": ["main"],
+  "permissions": ["allow-host-version"]
+}
