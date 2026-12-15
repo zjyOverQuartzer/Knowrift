@@ -1,0 +1,10 @@
+PASS real EXE/JAR: empty workspace and isolated database
+PASS second instance: same workspace rejected
+PASS core failure, user retry, new process, normal EOF shutdown
+PASS Java parent crash: all 3 Job processes exited, unrelated Java stayed alive
+PASS Tauri crash: all 3 Job processes exited, unrelated Java stayed alive
+PASS incomplete startup handshake shown as an error
+visible=知隙 · Knowrift / 知隙 · Knowrift - Web 内容 / 知隙 · Knowrift / 知隙 / Knowrift / 工作区 / 工作区 / 工作区已就绪，暂无项目。 / 前端页面 / 前端页面 / 已加载 / 桌面宿主 / 桌面宿主 / 已响应 · v0.1.0 / Java 核心 / Java 核心 / 已就绪 / 工作进程 / 工作进程 / 未启动 / 重新检查 / 上次检查 16:46:07
+client=1290x840 scale=1.5
+retry 上次检查 16:46:07 => 上次检查 16:46:11
+desktopExit=0

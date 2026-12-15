@@ -1,0 +1,375 @@
+﻿ecosystem,component,version,scope,declared_license,source
+Cargo,adler2,2.0.1,windows-msvc,0BSD OR MIT OR Apache-2.0,https://crates.io/crates/adler2/2.0.1
+Cargo,aho-corasick,1.1.5,windows-msvc,Unlicense OR MIT,https://crates.io/crates/aho-corasick/1.1.5
+Cargo,alloc-no-stdlib,3.0.0,windows-msvc,BSD-3-Clause,https://crates.io/crates/alloc-no-stdlib/3.0.0
+Cargo,alloc-stdlib,0.3.0,windows-msvc,BSD-3-Clause,https://crates.io/crates/alloc-stdlib/0.3.0
+Cargo,anyhow,1.0.105,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/anyhow/1.0.105
+Cargo,atomic-waker,1.1.2,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/atomic-waker/1.1.2
+Cargo,base64,0.23.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/base64/0.23.1
+Cargo,bit-set,0.11.1,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/bit-set/0.11.1
+Cargo,bit-vec,0.10.2,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/bit-vec/0.10.2
+Cargo,bitflags,2.13.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/bitflags/2.13.2
+Cargo,block-buffer,0.12.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/block-buffer/0.12.2
+Cargo,brotli,9.1.5,windows-msvc,BSD-3-Clause AND MIT,https://crates.io/crates/brotli/9.1.5
+Cargo,brotli-decompressor,6.4.2,windows-msvc,BSD-3-Clause/MIT,https://crates.io/crates/brotli-decompressor/6.4.2
+Cargo,byteorder,1.5.1,windows-msvc,Unlicense OR MIT,https://crates.io/crates/byteorder/1.5.1
+Cargo,bytes,1.12.2,windows-msvc,MIT,https://crates.io/crates/bytes/1.12.2
+Cargo,camino,1.2.6,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/camino/1.2.6
+Cargo,cargo-platform,0.3.3,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/cargo-platform/0.3.3
+Cargo,cargo_metadata,0.23.1,windows-msvc,MIT,https://crates.io/crates/cargo_metadata/0.23.1
+Cargo,cargo_toml,1.0.1,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/cargo_toml/1.0.1
+Cargo,cc,1.14.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/cc/1.14.0
+Cargo,cfb,0.14.0,windows-msvc,MIT,https://crates.io/crates/cfb/0.14.0
+Cargo,cfg-if,1.0.5,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/cfg-if/1.0.5
+Cargo,const-oid,0.10.3,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/const-oid/0.10.3
+Cargo,cookie,0.18.4,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/cookie/0.18.4
+Cargo,cpufeatures,0.3.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/cpufeatures/0.3.2
+Cargo,crc32fast,1.5.6,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/crc32fast/1.5.6
+Cargo,crossbeam-channel,0.5.17,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/crossbeam-channel/0.5.17
+Cargo,crossbeam-utils,0.8.23,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/crossbeam-utils/0.8.23
+Cargo,crypto-common,0.2.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/crypto-common/0.2.2
+Cargo,cssparser,0.38.0,windows-msvc,MPL-2.0,https://crates.io/crates/cssparser/0.38.0
+Cargo,cssparser-macros,0.7.1,windows-msvc,MPL-2.0,https://crates.io/crates/cssparser-macros/0.7.1
+Cargo,ctor,1.0.14,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/ctor/1.0.14
+Cargo,darling,0.24.1,windows-msvc,MIT,https://crates.io/crates/darling/0.24.1
+Cargo,darling_core,0.24.1,windows-msvc,MIT,https://crates.io/crates/darling_core/0.24.1
+Cargo,darling_macro,0.24.1,windows-msvc,MIT,https://crates.io/crates/darling_macro/0.24.1
+Cargo,deranged,0.5.9,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/deranged/0.5.9
+Cargo,derive_more,2.1.1,windows-msvc,MIT,https://crates.io/crates/derive_more/2.1.1
+Cargo,derive_more-impl,2.1.1,windows-msvc,MIT,https://crates.io/crates/derive_more-impl/2.1.1
+Cargo,digest,0.11.3,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/digest/0.11.3
+Cargo,dirs,7.0.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/dirs/7.0.0
+Cargo,dirs-sys,0.5.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/dirs-sys/0.5.0
+Cargo,displaydoc,0.2.7,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/displaydoc/0.2.7
+Cargo,dom_query,0.30.0,windows-msvc,MIT,https://crates.io/crates/dom_query/0.30.0
+Cargo,dpi,0.1.2,windows-msvc,Apache-2.0 AND MIT,https://crates.io/crates/dpi/0.1.2
+Cargo,dtoa,1.0.11,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/dtoa/1.0.11
+Cargo,dtoa-short,0.3.5,windows-msvc,MPL-2.0,https://crates.io/crates/dtoa-short/0.3.5
+Cargo,dunce,1.0.5,windows-msvc,CC0-1.0 OR MIT-0 OR Apache-2.0,https://crates.io/crates/dunce/1.0.5
+Cargo,dyn-clone,1.0.20,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/dyn-clone/1.0.20
+Cargo,embed-resource,3.0.12,windows-msvc,MIT,https://crates.io/crates/embed-resource/3.0.12
+Cargo,equivalent,1.0.3,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/equivalent/1.0.3
+Cargo,erased-serde,0.4.11,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/erased-serde/0.4.11
+Cargo,fastrand,2.5.0,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/fastrand/2.5.0
+Cargo,fdeflate,0.3.7,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/fdeflate/0.3.7
+Cargo,find-msvc-tools,0.1.18,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/find-msvc-tools/0.1.18
+Cargo,flate2,1.1.11,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/flate2/1.1.11
+Cargo,fnv,1.0.7,windows-msvc,Apache-2.0 / MIT,https://crates.io/crates/fnv/1.0.7
+Cargo,foldhash,0.2.0,windows-msvc,Zlib,https://crates.io/crates/foldhash/0.2.0
+Cargo,form_urlencoded,1.2.3,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/form_urlencoded/1.2.3
+Cargo,futures-channel,0.3.34,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/futures-channel/0.3.34
+Cargo,futures-core,0.3.34,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/futures-core/0.3.34
+Cargo,futures-io,0.3.34,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/futures-io/0.3.34
+Cargo,futures-macro,0.3.34,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/futures-macro/0.3.34
+Cargo,futures-sink,0.3.34,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/futures-sink/0.3.34
+Cargo,futures-task,0.3.34,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/futures-task/0.3.34
+Cargo,futures-util,0.3.34,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/futures-util/0.3.34
+Cargo,getrandom,0.3.4,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/getrandom/0.3.4
+Cargo,getrandom,0.4.4,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/getrandom/0.4.4
+Cargo,glob,0.3.4,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/glob/0.3.4
+Cargo,hashbrown,0.17.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/hashbrown/0.17.2
+Cargo,heck,0.5.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/heck/0.5.0
+Cargo,html5ever,0.40.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/html5ever/0.40.1
+Cargo,http,1.6.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/http/1.6.0
+Cargo,http-body,1.1.0,windows-msvc,MIT,https://crates.io/crates/http-body/1.1.0
+Cargo,http-body-util,0.1.5,windows-msvc,MIT,https://crates.io/crates/http-body-util/0.1.5
+Cargo,httparse,1.10.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/httparse/1.10.1
+Cargo,hybrid-array,0.4.16,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/hybrid-array/0.4.16
+Cargo,hyper,1.13.1,windows-msvc,MIT,https://crates.io/crates/hyper/1.13.1
+Cargo,hyper-util,0.1.22,windows-msvc,MIT,https://crates.io/crates/hyper-util/0.1.22
+Cargo,ico,0.6.0,windows-msvc,MIT,https://crates.io/crates/ico/0.6.0
+Cargo,icu_collections,2.4.0,windows-msvc,Unicode-3.0,https://crates.io/crates/icu_collections/2.4.0
+Cargo,icu_locale_core,2.4.0,windows-msvc,Unicode-3.0,https://crates.io/crates/icu_locale_core/2.4.0
+Cargo,icu_normalizer,2.4.0,windows-msvc,Unicode-3.0,https://crates.io/crates/icu_normalizer/2.4.0
+Cargo,icu_normalizer_data,2.4.0,windows-msvc,Unicode-3.0,https://crates.io/crates/icu_normalizer_data/2.4.0
+Cargo,icu_properties,2.4.0,windows-msvc,Unicode-3.0,https://crates.io/crates/icu_properties/2.4.0
+Cargo,icu_properties_data,2.4.0,windows-msvc,Unicode-3.0,https://crates.io/crates/icu_properties_data/2.4.0
+Cargo,icu_provider,2.4.0,windows-msvc,Unicode-3.0,https://crates.io/crates/icu_provider/2.4.0
+Cargo,ident_case,1.0.1,windows-msvc,MIT/Apache-2.0,https://crates.io/crates/ident_case/1.0.1
+Cargo,idna,1.1.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/idna/1.1.0
+Cargo,idna_adapter,1.2.2,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/idna_adapter/1.2.2
+Cargo,indexmap,2.15.0,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/indexmap/2.15.0
+Cargo,infer,0.22.0,windows-msvc,MIT,https://crates.io/crates/infer/0.22.0
+Cargo,ipnet,2.12.3,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/ipnet/2.12.3
+Cargo,itoa,1.0.19,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/itoa/1.0.19
+Cargo,json-patch,5.0.0,windows-msvc,MIT/Apache-2.0,https://crates.io/crates/json-patch/5.0.0
+Cargo,jsonptr,0.8.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/jsonptr/0.8.2
+Cargo,keyboard-types,0.8.3,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/keyboard-types/0.8.3
+Cargo,libc,0.2.191,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/libc/0.2.191
+Cargo,litemap,0.8.3,windows-msvc,Unicode-3.0,https://crates.io/crates/litemap/0.8.3
+Cargo,lock_api,0.4.14,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/lock_api/0.4.14
+Cargo,log,0.4.35,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/log/0.4.35
+Cargo,markup5ever,0.40.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/markup5ever/0.40.0
+Cargo,memchr,2.8.4,windows-msvc,Unlicense OR MIT,https://crates.io/crates/memchr/2.8.4
+Cargo,mime,0.3.18,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/mime/0.3.18
+Cargo,miniz_oxide,0.8.9,windows-msvc,MIT OR Zlib OR Apache-2.0,https://crates.io/crates/miniz_oxide/0.8.9
+Cargo,miniz_oxide,0.9.1,windows-msvc,MIT OR Zlib OR Apache-2.0,https://crates.io/crates/miniz_oxide/0.9.1
+Cargo,mio,1.2.6,windows-msvc,MIT,https://crates.io/crates/mio/1.2.6
+Cargo,muda,0.22.2,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/muda/0.22.2
+Cargo,new_debug_unreachable,1.0.6,windows-msvc,MIT,https://crates.io/crates/new_debug_unreachable/1.0.6
+Cargo,num-conv,0.2.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/num-conv/0.2.2
+Cargo,option-ext,0.2.0,windows-msvc,MPL-2.0,https://crates.io/crates/option-ext/0.2.0
+Cargo,parking_lot,0.12.5,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/parking_lot/0.12.5
+Cargo,parking_lot_core,0.9.12,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/parking_lot_core/0.9.12
+Cargo,percent-encoding,2.3.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/percent-encoding/2.3.2
+Cargo,phf,0.14.0,windows-msvc,MIT,https://crates.io/crates/phf/0.14.0
+Cargo,phf_codegen,0.14.0,windows-msvc,MIT,https://crates.io/crates/phf_codegen/0.14.0
+Cargo,phf_generator,0.14.0,windows-msvc,MIT,https://crates.io/crates/phf_generator/0.14.0
+Cargo,phf_macros,0.14.0,windows-msvc,MIT,https://crates.io/crates/phf_macros/0.14.0
+Cargo,phf_shared,0.14.0,windows-msvc,MIT,https://crates.io/crates/phf_shared/0.14.0
+Cargo,pin-project-lite,0.2.19,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/pin-project-lite/0.2.19
+Cargo,plist,1.10.5,windows-msvc,MIT,https://crates.io/crates/plist/1.10.5
+Cargo,png,0.18.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/png/0.18.1
+Cargo,potential_utf,0.1.6,windows-msvc,Unicode-3.0,https://crates.io/crates/potential_utf/0.1.6
+Cargo,powerfmt,0.2.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/powerfmt/0.2.1
+Cargo,precomputed-hash,0.1.1,windows-msvc,MIT,https://crates.io/crates/precomputed-hash/0.1.1
+Cargo,proc-macro2,1.0.107,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/proc-macro2/1.0.107
+Cargo,quick-xml,0.42.0,windows-msvc,MIT,https://crates.io/crates/quick-xml/0.42.0
+Cargo,quote,1.0.47,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/quote/1.0.47
+Cargo,raw-window-handle,0.6.2,windows-msvc,MIT OR Apache-2.0 OR Zlib,https://crates.io/crates/raw-window-handle/0.6.2
+Cargo,regex,1.13.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/regex/1.13.2
+Cargo,regex-automata,0.4.19,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/regex-automata/0.4.19
+Cargo,regex-syntax,0.8.12,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/regex-syntax/0.8.12
+Cargo,reqwest,0.13.5,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/reqwest/0.13.5
+Cargo,rustc-hash,2.1.4,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/rustc-hash/2.1.4
+Cargo,rustc_version,0.4.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/rustc_version/0.4.1
+Cargo,same-file,1.0.6,windows-msvc,Unlicense/MIT,https://crates.io/crates/same-file/1.0.6
+Cargo,schemars,0.8.22,windows-msvc,MIT,https://crates.io/crates/schemars/0.8.22
+Cargo,schemars_derive,0.8.22,windows-msvc,MIT,https://crates.io/crates/schemars_derive/0.8.22
+Cargo,scopeguard,1.2.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/scopeguard/1.2.0
+Cargo,selectors,0.41.0,windows-msvc,MPL-2.0,https://crates.io/crates/selectors/0.41.0
+Cargo,semver,1.0.28,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/semver/1.0.28
+Cargo,serde,1.0.230,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serde/1.0.230
+Cargo,serde-untagged,0.1.9,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serde-untagged/0.1.9
+Cargo,serde_core,1.0.230,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serde_core/1.0.230
+Cargo,serde_derive,1.0.230,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serde_derive/1.0.230
+Cargo,serde_derive_internals,0.29.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serde_derive_internals/0.29.1
+Cargo,serde_json,1.0.157,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serde_json/1.0.157
+Cargo,serde_repr,0.1.21,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serde_repr/0.1.21
+Cargo,serde_spanned,1.1.3,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serde_spanned/1.1.3
+Cargo,serde_with,3.25.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serde_with/3.25.0
+Cargo,serde_with_macros,3.25.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serde_with_macros/3.25.0
+Cargo,serialize-to-javascript,0.1.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serialize-to-javascript/0.1.2
+Cargo,serialize-to-javascript-impl,0.1.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/serialize-to-javascript-impl/0.1.2
+Cargo,servo_arc,0.5.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/servo_arc/0.5.0
+Cargo,sha2,0.11.3,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/sha2/0.11.3
+Cargo,shlex,2.0.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/shlex/2.0.1
+Cargo,simd-adler32,0.3.10,windows-msvc,MIT,https://crates.io/crates/simd-adler32/0.3.10
+Cargo,siphasher,1.0.5,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/siphasher/1.0.5
+Cargo,slab,0.4.12,windows-msvc,MIT,https://crates.io/crates/slab/0.4.12
+Cargo,smallvec,1.16.6,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/smallvec/1.16.6
+Cargo,socket2,0.6.7,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/socket2/0.6.7
+Cargo,stable_deref_trait,1.2.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/stable_deref_trait/1.2.1
+Cargo,static_vcruntime,3.0.0,windows-msvc,MIT OR Apache-2.0 OR Zlib,https://crates.io/crates/static_vcruntime/3.0.0
+Cargo,string_cache,0.11.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/string_cache/0.11.0
+Cargo,string_cache_codegen,0.11.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/string_cache_codegen/0.11.2
+Cargo,strsim,0.11.1,windows-msvc,MIT,https://crates.io/crates/strsim/0.11.1
+Cargo,syn,2.0.119,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/syn/2.0.119
+Cargo,syn,3.0.10,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/syn/3.0.10
+Cargo,sync_wrapper,1.0.3,windows-msvc,Apache-2.0,https://crates.io/crates/sync_wrapper/1.0.3
+Cargo,synstructure,0.14.0,windows-msvc,MIT,https://crates.io/crates/synstructure/0.14.0
+Cargo,tao,0.38.0,windows-msvc,Apache-2.0,https://crates.io/crates/tao/0.38.0
+Cargo,tauri,2.13.1,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/tauri/2.13.1
+Cargo,tauri-build,2.8.1,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/tauri-build/2.8.1
+Cargo,tauri-codegen,2.8.1,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/tauri-codegen/2.8.1
+Cargo,tauri-macros,2.8.1,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/tauri-macros/2.8.1
+Cargo,tauri-runtime,2.13.1,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/tauri-runtime/2.13.1
+Cargo,tauri-runtime-wry,2.14.0,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/tauri-runtime-wry/2.14.0
+Cargo,tauri-utils,2.11.1,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/tauri-utils/2.11.1
+Cargo,tauri-winres,0.3.7,windows-msvc,MIT,https://crates.io/crates/tauri-winres/0.3.7
+Cargo,tendril,0.5.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/tendril/0.5.1
+Cargo,thiserror,2.0.21,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/thiserror/2.0.21
+Cargo,thiserror-impl,2.0.21,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/thiserror-impl/2.0.21
+Cargo,time,0.3.55,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/time/0.3.55
+Cargo,time-core,0.1.9,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/time-core/0.1.9
+Cargo,time-macros,0.2.32,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/time-macros/0.2.32
+Cargo,tinystr,0.8.5,windows-msvc,Unicode-3.0,https://crates.io/crates/tinystr/0.8.5
+Cargo,tokio,1.54.2,windows-msvc,MIT,https://crates.io/crates/tokio/1.54.2
+Cargo,tokio-util,0.7.20,windows-msvc,MIT,https://crates.io/crates/tokio-util/0.7.20
+Cargo,toml,1.2.3+spec-1.1.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/toml/1.2.3+spec-1.1.0
+Cargo,toml_datetime,1.1.3+spec-1.1.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/toml_datetime/1.1.3+spec-1.1.0
+Cargo,toml_parser,1.1.7+spec-1.1.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/toml_parser/1.1.7+spec-1.1.0
+Cargo,toml_writer,1.2.0+spec-1.1.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/toml_writer/1.2.0+spec-1.1.0
+Cargo,tower,0.5.3,windows-msvc,MIT,https://crates.io/crates/tower/0.5.3
+Cargo,tower-http,0.6.11,windows-msvc,MIT,https://crates.io/crates/tower-http/0.6.11
+Cargo,tower-layer,0.3.3,windows-msvc,MIT,https://crates.io/crates/tower-layer/0.3.3
+Cargo,tower-service,0.3.3,windows-msvc,MIT,https://crates.io/crates/tower-service/0.3.3
+Cargo,tracing,0.1.44,windows-msvc,MIT,https://crates.io/crates/tracing/0.1.44
+Cargo,tracing-core,0.1.37,windows-msvc,MIT,https://crates.io/crates/tracing-core/0.1.37
+Cargo,tray-icon,0.27.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/tray-icon/0.27.0
+Cargo,try-lock,0.2.5,windows-msvc,MIT,https://crates.io/crates/try-lock/0.2.5
+Cargo,typeid,1.0.3,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/typeid/1.0.3
+Cargo,typenum,1.20.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/typenum/1.20.1
+Cargo,unicode-ident,1.0.27,windows-msvc,(MIT OR Apache-2.0) AND Unicode-3.0,https://crates.io/crates/unicode-ident/1.0.27
+Cargo,unicode-segmentation,1.14.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/unicode-segmentation/1.14.0
+Cargo,url,2.5.9,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/url/2.5.9
+Cargo,urlpattern,0.6.0,windows-msvc,MIT,https://crates.io/crates/urlpattern/0.6.0
+Cargo,utf8_iter,1.1.0,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/utf8_iter/1.1.0
+Cargo,utf_types,1.0.0,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/utf_types/1.0.0
+Cargo,uuid,1.29.3,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/uuid/1.29.3
+Cargo,version_check,0.9.5,windows-msvc,MIT/Apache-2.0,https://crates.io/crates/version_check/0.9.5
+Cargo,vswhom,0.1.0,windows-msvc,MIT,https://crates.io/crates/vswhom/0.1.0
+Cargo,vswhom-sys,0.1.3,windows-msvc,MIT,https://crates.io/crates/vswhom-sys/0.1.3
+Cargo,walkdir,2.5.1,windows-msvc,Unlicense/MIT,https://crates.io/crates/walkdir/2.5.1
+Cargo,want,0.3.2,windows-msvc,MIT,https://crates.io/crates/want/0.3.2
+Cargo,web-time,1.1.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/web-time/1.1.0
+Cargo,web_atoms,0.3.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/web_atoms/0.3.0
+Cargo,webview2-com,0.39.1,windows-msvc,MIT,https://crates.io/crates/webview2-com/0.39.1
+Cargo,webview2-com-macros,0.8.1,windows-msvc,MIT,https://crates.io/crates/webview2-com-macros/0.8.1
+Cargo,webview2-com-sys,0.39.1,windows-msvc,MIT,https://crates.io/crates/webview2-com-sys/0.39.1
+Cargo,winapi-util,0.1.11,windows-msvc,Unlicense OR MIT,https://crates.io/crates/winapi-util/0.1.11
+Cargo,window-vibrancy,0.8.1,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/window-vibrancy/0.8.1
+Cargo,windows,0.62.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows/0.62.2
+Cargo,windows-collections,0.3.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-collections/0.3.2
+Cargo,windows-core,0.62.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-core/0.62.2
+Cargo,windows-future,0.3.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-future/0.3.2
+Cargo,windows-implement,0.60.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-implement/0.60.2
+Cargo,windows-interface,0.59.3,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-interface/0.59.3
+Cargo,windows-link,0.101.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-link/0.101.0
+Cargo,windows-link,0.2.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-link/0.2.1
+Cargo,windows-numerics,0.3.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-numerics/0.3.1
+Cargo,windows-result,0.4.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-result/0.4.1
+Cargo,windows-strings,0.5.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-strings/0.5.1
+Cargo,windows-sys,0.101.0,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-sys/0.101.0
+Cargo,windows-sys,0.61.2,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-sys/0.61.2
+Cargo,windows-threading,0.2.1,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-threading/0.2.1
+Cargo,windows-version,0.1.7,windows-msvc,MIT OR Apache-2.0,https://crates.io/crates/windows-version/0.1.7
+Cargo,winnow,1.0.5,windows-msvc,MIT,https://crates.io/crates/winnow/1.0.5
+Cargo,winreg,0.56.0,windows-msvc,MIT,https://crates.io/crates/winreg/0.56.0
+Cargo,writeable,0.6.4,windows-msvc,Unicode-3.0,https://crates.io/crates/writeable/0.6.4
+Cargo,wry,0.58.2,windows-msvc,Apache-2.0 OR MIT,https://crates.io/crates/wry/0.58.2
+Cargo,yoke,0.8.4,windows-msvc,Unicode-3.0,https://crates.io/crates/yoke/0.8.4
+Cargo,yoke-derive,0.8.4,windows-msvc,Unicode-3.0,https://crates.io/crates/yoke-derive/0.8.4
+Cargo,zerofrom,0.1.8,windows-msvc,Unicode-3.0,https://crates.io/crates/zerofrom/0.1.8
+Cargo,zerofrom-derive,0.1.8,windows-msvc,Unicode-3.0,https://crates.io/crates/zerofrom-derive/0.1.8
+Cargo,zerotrie,0.2.5,windows-msvc,Unicode-3.0,https://crates.io/crates/zerotrie/0.2.5
+Cargo,zerovec,0.11.9,windows-msvc,Unicode-3.0,https://crates.io/crates/zerovec/0.11.9
+Cargo,zerovec-derive,0.11.7,windows-msvc,Unicode-3.0,https://crates.io/crates/zerovec-derive/0.11.7
+Cargo,zlib-rs,0.6.9,windows-msvc,Zlib,https://crates.io/crates/zlib-rs/0.6.9
+Cargo,zmij,1.0.23,windows-msvc,MIT,https://crates.io/crates/zmij/1.0.23
+Maven,ch.qos.logback:logback-classic,1.5.38,compile,EPL-2.0 | LGPL-2.1-only,https://repo.maven.apache.org/maven2/ch/qos/logback/logback-classic/1.5.38/logback-classic-1.5.38.pom
+Maven,ch.qos.logback:logback-core,1.5.38,compile,EPL-2.0 | LGPL-2.1-only,https://repo.maven.apache.org/maven2/ch/qos/logback/logback-core/1.5.38/logback-core-1.5.38.pom
+Maven,com.fasterxml.jackson.core:jackson-annotations,2.21,compile,"The Apache Software License, Version 2.0",https://repo.maven.apache.org/maven2/com/fasterxml/jackson/core/jackson-annotations/2.21/jackson-annotations-2.21.pom
+Maven,com.fasterxml:classmate,1.7.3,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/com/fasterxml/classmate/1.7.3/classmate-1.7.3.pom
+Maven,com.github.victools:jsonschema-generator,5.0.0,compile,"The Apache License, Version 2.0",https://repo.maven.apache.org/maven2/com/github/victools/jsonschema-generator/5.0.0/jsonschema-generator-5.0.0.pom
+Maven,com.github.victools:jsonschema-module-jackson,5.0.0,compile,"The Apache License, Version 2.0",https://repo.maven.apache.org/maven2/com/github/victools/jsonschema-module-jackson/5.0.0/jsonschema-module-jackson-5.0.0.pom
+Maven,com.github.victools:jsonschema-module-swagger-2,5.0.0,compile,"The Apache License, Version 2.0",https://repo.maven.apache.org/maven2/com/github/victools/jsonschema-module-swagger-2/5.0.0/jsonschema-module-swagger-2-5.0.0.pom
+Maven,com.knuddels:jtokkit,1.1.0,compile,MIT License,https://repo.maven.apache.org/maven2/com/knuddels/jtokkit/1.1.0/jtokkit-1.1.0.pom
+Maven,com.tngtech.archunit:archunit,1.5.1,test,"The Apache Software License, Version 2.0 | BSD",https://repo.maven.apache.org/maven2/com/tngtech/archunit/archunit/1.5.1/archunit-1.5.1.pom
+Maven,commons-logging:commons-logging,1.3.6,compile,Apache-2.0,https://repo.maven.apache.org/maven2/commons-logging/commons-logging/1.3.6/commons-logging-1.3.6.pom
+Maven,io.micrometer:context-propagation,1.2.1,compile,"The Apache Software License, Version 2.0",https://repo.maven.apache.org/maven2/io/micrometer/context-propagation/1.2.1/context-propagation-1.2.1.pom
+Maven,io.micrometer:micrometer-commons,1.17.1,compile,"The Apache Software License, Version 2.0",https://repo.maven.apache.org/maven2/io/micrometer/micrometer-commons/1.17.1/micrometer-commons-1.17.1.pom
+Maven,io.micrometer:micrometer-core,1.17.1,compile,"The Apache Software License, Version 2.0",https://repo.maven.apache.org/maven2/io/micrometer/micrometer-core/1.17.1/micrometer-core-1.17.1.pom
+Maven,io.micrometer:micrometer-observation,1.17.1,compile,"The Apache Software License, Version 2.0",https://repo.maven.apache.org/maven2/io/micrometer/micrometer-observation/1.17.1/micrometer-observation-1.17.1.pom
+Maven,io.projectreactor:reactor-core,3.8.7,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/io/projectreactor/reactor-core/3.8.7/reactor-core-3.8.7.pom
+Maven,io.swagger.core.v3:swagger-annotations-jakarta,2.2.38,compile,Apache License 2.0,https://repo.maven.apache.org/maven2/io/swagger/core/v3/swagger-annotations-jakarta/2.2.38/swagger-annotations-jakarta-2.2.38.pom
+Maven,jakarta.annotation:jakarta.annotation-api,3.0.0,compile,EPL 2.0 | GPL2 w/ CPE,https://repo.maven.apache.org/maven2/jakarta/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.pom
+Maven,org.antlr:ST4,4.3.4,compile,The BSD License,https://repo.maven.apache.org/maven2/org/antlr/ST4/4.3.4/ST4-4.3.4.pom
+Maven,org.antlr:antlr-runtime,3.5.3,compile,BSD licence,https://repo.maven.apache.org/maven2/org/antlr/antlr-runtime/3.5.3/antlr-runtime-3.5.3.pom
+Maven,org.antlr:antlr4-runtime,4.13.1,compile,BSD-3-Clause,https://repo.maven.apache.org/maven2/org/antlr/antlr4-runtime/4.13.1/antlr4-runtime-4.13.1.pom
+Maven,org.apache.logging.log4j:log4j-api,2.25.5,compile,Apache-2.0,https://repo.maven.apache.org/maven2/org/apache/logging/log4j/log4j-api/2.25.5/log4j-api-2.25.5.pom
+Maven,org.apache.logging.log4j:log4j-to-slf4j,2.25.5,compile,Apache-2.0,https://repo.maven.apache.org/maven2/org/apache/logging/log4j/log4j-to-slf4j/2.25.5/log4j-to-slf4j-2.25.5.pom
+Maven,org.apiguardian:apiguardian-api,1.1.2,test,"The Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/apiguardian/apiguardian-api/1.1.2/apiguardian-api-1.1.2.pom
+Maven,org.hdrhistogram:HdrHistogram,2.2.2,runtime,"Public Domain, per Creative Commons CC0 | BSD-2-Clause",https://repo.maven.apache.org/maven2/org/hdrhistogram/HdrHistogram/2.2.2/HdrHistogram-2.2.2.pom
+Maven,org.jspecify:jspecify,1.0.1,compile,"The Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/jspecify/jspecify/1.0.1/jspecify-1.0.1.pom
+Maven,org.junit.jupiter:junit-jupiter,6.0.3,test,Eclipse Public License v2.0,https://repo.maven.apache.org/maven2/org/junit/jupiter/junit-jupiter/6.0.3/junit-jupiter-6.0.3.pom
+Maven,org.junit.jupiter:junit-jupiter-api,6.0.3,test,Eclipse Public License v2.0,https://repo.maven.apache.org/maven2/org/junit/jupiter/junit-jupiter-api/6.0.3/junit-jupiter-api-6.0.3.pom
+Maven,org.junit.jupiter:junit-jupiter-engine,6.0.3,test,Eclipse Public License v2.0,https://repo.maven.apache.org/maven2/org/junit/jupiter/junit-jupiter-engine/6.0.3/junit-jupiter-engine-6.0.3.pom
+Maven,org.junit.jupiter:junit-jupiter-params,6.0.3,test,Eclipse Public License v2.0,https://repo.maven.apache.org/maven2/org/junit/jupiter/junit-jupiter-params/6.0.3/junit-jupiter-params-6.0.3.pom
+Maven,org.junit.platform:junit-platform-commons,6.0.3,test,Eclipse Public License v2.0,https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-commons/6.0.3/junit-platform-commons-6.0.3.pom
+Maven,org.junit.platform:junit-platform-engine,6.0.3,test,Eclipse Public License v2.0,https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-engine/6.0.3/junit-platform-engine-6.0.3.pom
+Maven,org.opentest4j:opentest4j,1.3.0,test,"The Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/opentest4j/opentest4j/1.3.0/opentest4j-1.3.0.pom
+Maven,org.reactivestreams:reactive-streams,1.0.4,compile,MIT-0,https://repo.maven.apache.org/maven2/org/reactivestreams/reactive-streams/1.0.4/reactive-streams-1.0.4.pom
+Maven,org.slf4j:jul-to-slf4j,2.0.18,compile,MIT,https://repo.maven.apache.org/maven2/org/slf4j/jul-to-slf4j/2.0.18/jul-to-slf4j-2.0.18.pom
+Maven,org.slf4j:slf4j-api,2.0.18,compile,MIT,https://repo.maven.apache.org/maven2/org/slf4j/slf4j-api/2.0.18/slf4j-api-2.0.18.pom
+Maven,org.springframework.ai:spring-ai-commons,2.0.3,compile,Apache 2.0,https://repo.maven.apache.org/maven2/org/springframework/ai/spring-ai-commons/2.0.3/spring-ai-commons-2.0.3.pom
+Maven,org.springframework.ai:spring-ai-model,2.0.3,compile,Apache 2.0,https://repo.maven.apache.org/maven2/org/springframework/ai/spring-ai-model/2.0.3/spring-ai-model-2.0.3.pom
+Maven,org.springframework.ai:spring-ai-template-st,2.0.3,compile,Apache 2.0,https://repo.maven.apache.org/maven2/org/springframework/ai/spring-ai-template-st/2.0.3/spring-ai-template-st-2.0.3.pom
+Maven,org.springframework.boot:spring-boot,4.1.1,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot/4.1.1/spring-boot-4.1.1.pom
+Maven,org.springframework.boot:spring-boot-autoconfigure,4.1.1,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-autoconfigure/4.1.1/spring-boot-autoconfigure-4.1.1.pom
+Maven,org.springframework.boot:spring-boot-starter,4.1.1,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter/4.1.1/spring-boot-starter-4.1.1.pom
+Maven,org.springframework.boot:spring-boot-starter-logging,4.1.1,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-logging/4.1.1/spring-boot-starter-logging-4.1.1.pom
+Maven,org.springframework:spring-aop,7.0.9,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/springframework/spring-aop/7.0.9/spring-aop-7.0.9.pom
+Maven,org.springframework:spring-beans,7.0.9,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/springframework/spring-beans/7.0.9/spring-beans-7.0.9.pom
+Maven,org.springframework:spring-context,7.0.9,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/springframework/spring-context/7.0.9/spring-context-7.0.9.pom
+Maven,org.springframework:spring-core,7.0.9,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/springframework/spring-core/7.0.9/spring-core-7.0.9.pom
+Maven,org.springframework:spring-expression,7.0.9,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/springframework/spring-expression/7.0.9/spring-expression-7.0.9.pom
+Maven,org.springframework:spring-messaging,7.0.9,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/springframework/spring-messaging/7.0.9/spring-messaging-7.0.9.pom
+Maven,org.xerial:sqlite-jdbc,3.53.2.0,compile,"The Apache Software License, Version 2.0",https://repo.maven.apache.org/maven2/org/xerial/sqlite-jdbc/3.53.2.0/sqlite-jdbc-3.53.2.0.pom
+Maven,org.yaml:snakeyaml,2.6,compile,"Apache License, Version 2.0",https://repo.maven.apache.org/maven2/org/yaml/snakeyaml/2.6/snakeyaml-2.6.pom
+Maven,tools.jackson.core:jackson-core,3.1.5,compile,"The Apache Software License, Version 2.0",https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-core/3.1.5/jackson-core-3.1.5.pom
+Maven,tools.jackson.core:jackson-databind,3.1.5,compile,"The Apache Software License, Version 2.0",https://repo.maven.apache.org/maven2/tools/jackson/core/jackson-databind/3.1.5/jackson-databind-3.1.5.pom
+npm,@babel/helper-string-parser,7.29.17,frontend,MIT,https://registry.npmjs.org/@babel/helper-string-parser/-/helper-string-parser-7.29.17.tgz
+npm,@babel/helper-validator-identifier,7.29.17,frontend,MIT,https://registry.npmjs.org/@babel/helper-validator-identifier/-/helper-validator-identifier-7.29.17.tgz
+npm,@babel/parser,7.29.19,frontend,MIT,https://registry.npmjs.org/@babel/parser/-/parser-7.29.19.tgz
+npm,@babel/types,7.29.18,frontend,MIT,https://registry.npmjs.org/@babel/types/-/types-7.29.18.tgz
+npm,@jridgewell/resolve-uri,3.1.3,dev,MIT,https://registry.npmjs.org/@jridgewell/resolve-uri/-/resolve-uri-3.1.3.tgz
+npm,@jridgewell/sourcemap-codec,1.6.0,frontend,MIT,https://registry.npmjs.org/@jridgewell/sourcemap-codec/-/sourcemap-codec-1.6.0.tgz
+npm,@jridgewell/trace-mapping,0.3.31,dev,MIT,https://registry.npmjs.org/@jridgewell/trace-mapping/-/trace-mapping-0.3.31.tgz
+npm,@oxc-project/types,0.161.0,dev,MIT,https://registry.npmjs.org/@oxc-project/types/-/types-0.161.0.tgz
+npm,@rolldown/binding-win32-x64-msvc,1.4.0,dev,MIT,https://registry.npmjs.org/@rolldown/binding-win32-x64-msvc/-/binding-win32-x64-msvc-1.4.0.tgz
+npm,@rolldown/pluginutils,1.1.2,dev,MIT,https://registry.npmjs.org/@rolldown/pluginutils/-/pluginutils-1.1.2.tgz
+npm,@tauri-apps/api,2.13.0,frontend,Apache-2.0 OR MIT,https://registry.npmjs.org/@tauri-apps/api/-/api-2.13.0.tgz
+npm,@tauri-apps/cli,2.13.1,dev,Apache-2.0 OR MIT,https://registry.npmjs.org/@tauri-apps/cli/-/cli-2.13.1.tgz
+npm,@tauri-apps/cli-win32-x64-msvc,2.13.1,dev,Apache-2.0 OR MIT,https://registry.npmjs.org/@tauri-apps/cli-win32-x64-msvc/-/cli-win32-x64-msvc-2.13.1.tgz
+npm,@types/chai,5.2.3,dev,MIT,https://registry.npmjs.org/@types/chai/-/chai-5.2.3.tgz
+npm,@types/deep-eql,4.0.2,dev,MIT,https://registry.npmjs.org/@types/deep-eql/-/deep-eql-4.0.2.tgz
+npm,@types/estree,1.0.11,dev,MIT,https://registry.npmjs.org/@types/estree/-/estree-1.0.11.tgz
+npm,@vitejs/plugin-vue,6.1.1,dev,MIT,https://registry.npmjs.org/@vitejs/plugin-vue/-/plugin-vue-6.1.1.tgz
+npm,@vitest/mocker,5.1.2,dev,MIT,https://registry.npmjs.org/@vitest/mocker/-/mocker-5.1.2.tgz
+npm,@vitest/spy,5.1.2,dev,MIT,https://registry.npmjs.org/@vitest/spy/-/spy-5.1.2.tgz
+npm,@volar/language-core,2.4.33,dev,MIT,https://registry.npmjs.org/@volar/language-core/-/language-core-2.4.33.tgz
+npm,@volar/language-service,2.4.33,dev,MIT,https://registry.npmjs.org/@volar/language-service/-/language-service-2.4.33.tgz
+npm,@volar/source-map,2.4.33,dev,MIT,https://registry.npmjs.org/@volar/source-map/-/source-map-2.4.33.tgz
+npm,@volar/typescript,2.4.33,dev,MIT,https://registry.npmjs.org/@volar/typescript/-/typescript-2.4.33.tgz
+npm,@vue/compiler-core,3.5.47,frontend,MIT,https://registry.npmjs.org/@vue/compiler-core/-/compiler-core-3.5.47.tgz
+npm,@vue/compiler-dom,3.5.47,frontend,MIT,https://registry.npmjs.org/@vue/compiler-dom/-/compiler-dom-3.5.47.tgz
+npm,@vue/compiler-sfc,3.5.47,frontend,MIT,https://registry.npmjs.org/@vue/compiler-sfc/-/compiler-sfc-3.5.47.tgz
+npm,@vue/compiler-ssr,3.5.47,frontend,MIT,https://registry.npmjs.org/@vue/compiler-ssr/-/compiler-ssr-3.5.47.tgz
+npm,@vue/language-core,3.4.1,dev,MIT,https://registry.npmjs.org/@vue/language-core/-/language-core-3.4.1.tgz
+npm,@vue/reactivity,3.5.47,frontend,MIT,https://registry.npmjs.org/@vue/reactivity/-/reactivity-3.5.47.tgz
+npm,@vue/runtime-core,3.5.47,frontend,MIT,https://registry.npmjs.org/@vue/runtime-core/-/runtime-core-3.5.47.tgz
+npm,@vue/runtime-dom,3.5.47,frontend,MIT,https://registry.npmjs.org/@vue/runtime-dom/-/runtime-dom-3.5.47.tgz
+npm,@vue/server-renderer,3.5.47,frontend,MIT,https://registry.npmjs.org/@vue/server-renderer/-/server-renderer-3.5.47.tgz
+npm,@vue/shared,3.5.47,frontend,MIT,https://registry.npmjs.org/@vue/shared/-/shared-3.5.47.tgz
+npm,alien-signals,3.2.1,dev,MIT,https://registry.npmjs.org/alien-signals/-/alien-signals-3.2.1.tgz
+npm,assertion-error,2.0.1,dev,MIT,https://registry.npmjs.org/assertion-error/-/assertion-error-2.0.1.tgz
+npm,chai,6.3.0,dev,MIT,https://registry.npmjs.org/chai/-/chai-6.3.0.tgz
+npm,csstype,3.2.4,frontend,MIT,https://registry.npmjs.org/csstype/-/csstype-3.2.4.tgz
+npm,detect-libc,2.1.2,dev,Apache-2.0,https://registry.npmjs.org/detect-libc/-/detect-libc-2.1.2.tgz
+npm,entities,7.0.1,frontend,BSD-2-Clause,https://registry.npmjs.org/entities/-/entities-7.0.1.tgz
+npm,es-module-lexer,2.3.2,dev,MIT,https://registry.npmjs.org/es-module-lexer/-/es-module-lexer-2.3.2.tgz
+npm,estree-walker,2.0.2,frontend,MIT,https://registry.npmjs.org/estree-walker/-/estree-walker-2.0.2.tgz
+npm,estree-walker,2.0.2,frontend,MIT,https://registry.npmjs.org/estree-walker/-/estree-walker-2.0.2.tgz
+npm,estree-walker,3.0.3,dev,MIT,https://registry.npmjs.org/estree-walker/-/estree-walker-3.0.3.tgz
+npm,expect-type,1.4.0,dev,Apache-2.0,https://registry.npmjs.org/expect-type/-/expect-type-1.4.0.tgz
+npm,fdir,6.5.0,dev,MIT,https://registry.npmjs.org/fdir/-/fdir-6.5.0.tgz
+npm,lightningcss,1.33.0,dev,MPL-2.0,https://registry.npmjs.org/lightningcss/-/lightningcss-1.33.0.tgz
+npm,lightningcss-win32-x64-msvc,1.33.0,dev,MPL-2.0,https://registry.npmjs.org/lightningcss-win32-x64-msvc/-/lightningcss-win32-x64-msvc-1.33.0.tgz
+npm,magic-string,0.30.21,frontend,MIT,https://registry.npmjs.org/magic-string/-/magic-string-0.30.21.tgz
+npm,magic-string,1.4.5,dev,MIT,https://registry.npmjs.org/magic-string/-/magic-string-1.4.5.tgz
+npm,muggle-string,0.4.1,dev,MIT,https://registry.npmjs.org/muggle-string/-/muggle-string-0.4.1.tgz
+npm,nanoid,3.3.20,frontend,MIT,https://registry.npmjs.org/nanoid/-/nanoid-3.3.20.tgz
+npm,napi-windows-process-start-time,0.1.0,dev,MIT,https://registry.npmjs.org/napi-windows-process-start-time/-/napi-windows-process-start-time-0.1.0.tgz
+npm,obug,3.0.0,dev,MIT,https://registry.npmjs.org/obug/-/obug-3.0.0.tgz
+npm,path-browserify,1.0.1,dev,MIT,https://registry.npmjs.org/path-browserify/-/path-browserify-1.0.1.tgz
+npm,picocolors,1.1.1,frontend,ISC,https://registry.npmjs.org/picocolors/-/picocolors-1.1.1.tgz
+npm,picomatch,4.0.7,dev,MIT,https://registry.npmjs.org/picomatch/-/picomatch-4.0.7.tgz
+npm,postcss,8.5.35,frontend,MIT,https://registry.npmjs.org/postcss/-/postcss-8.5.35.tgz
+npm,rolldown,1.4.0,dev,MIT,https://registry.npmjs.org/rolldown/-/rolldown-1.4.0.tgz
+npm,source-map-js,1.3.0,frontend,BSD-3-Clause,https://registry.npmjs.org/source-map-js/-/source-map-js-1.3.0.tgz
+npm,std-env,4.3.0,dev,MIT,https://registry.npmjs.org/std-env/-/std-env-4.3.0.tgz
+npm,tinybench,6.2.5,dev,MIT,https://registry.npmjs.org/tinybench/-/tinybench-6.2.5.tgz
+npm,tinyexec,1.5.1,dev,MIT,https://registry.npmjs.org/tinyexec/-/tinyexec-1.5.1.tgz
+npm,tinyglobby,0.2.17,dev,MIT,https://registry.npmjs.org/tinyglobby/-/tinyglobby-0.2.17.tgz
+npm,typescript,6.0.3,frontend,Apache-2.0,https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz
+npm,vite,8.4.3,dev,MIT,https://registry.npmjs.org/vite/-/vite-8.4.3.tgz
+npm,vitest,5.1.2,dev,MIT,https://registry.npmjs.org/vitest/-/vitest-5.1.2.tgz
+npm,vscode-jsonrpc,10.0.2,dev,MIT,https://registry.npmjs.org/vscode-jsonrpc/-/vscode-jsonrpc-10.0.2.tgz
+npm,vscode-languageserver-protocol,3.18.7,dev,MIT,https://registry.npmjs.org/vscode-languageserver-protocol/-/vscode-languageserver-protocol-3.18.7.tgz
+npm,vscode-languageserver-textdocument,1.0.16,dev,MIT,https://registry.npmjs.org/vscode-languageserver-textdocument/-/vscode-languageserver-textdocument-1.0.16.tgz
+npm,vscode-languageserver-types,3.18.6,dev,MIT,https://registry.npmjs.org/vscode-languageserver-types/-/vscode-languageserver-types-3.18.6.tgz
+npm,vscode-uri,3.2.0,dev,MIT,https://registry.npmjs.org/vscode-uri/-/vscode-uri-3.2.0.tgz
+npm,vue,3.5.47,frontend,MIT,https://registry.npmjs.org/vue/-/vue-3.5.47.tgz
+npm,vue-tsc,3.4.1,dev,MIT,https://registry.npmjs.org/vue-tsc/-/vue-tsc-3.4.1.tgz
+npm,why-is-node-running,3.2.1,dev,MIT,https://registry.npmjs.org/why-is-node-running/-/why-is-node-running-3.2.1.tgz
