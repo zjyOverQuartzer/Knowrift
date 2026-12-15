@@ -1,0 +1,6 @@
+[project]
+name = "knowrift-worker"
+version = "0.1.0"
+description = "Local computation worker boundary for Knowrift"
+requires-python = ">=3.12,<3.13"
+dependencies = []
