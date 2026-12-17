@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
@@ -9,6 +9,7 @@ param(
     [switch]$VerifyLocalFeedback,
     [switch]$VerifyHints,
     [switch]$VerifyHybrid,
+    [switch]$ExpectKeywordOnly,
     [string]$SyntheticMarkdown,
     [switch]$VerifyReconciliation,
     [switch]$SubmitAnswer
@@ -143,7 +144,7 @@ function Start-KnowriftDesktop {
     $script:app = Start-Process -FilePath (Join-Path $build 'knowrift.exe') -PassThru
     $null = Wait-KnowriftUi { Get-KnowriftWindow } 'window'
     [void][KnowriftPickerAutomation]::ShowWindow($script:app.MainWindowHandle, 3)
-    $null = Wait-KnowriftUi { Find-KnowriftText '已就绪' } 'ready Java core'
+    $null = Wait-KnowriftUi { Find-KnowriftText '已就绪' } 'ready Java core' 45
     if (!(Test-Path -LiteralPath (Join-Path $workspace 'knowrift.sqlite3'))) { throw 'Isolated database absent' }
 }
 function Stop-KnowriftDesktop {

@@ -1,4 +1,4 @@
-# Dot-sourced after the isolated synthetic project and native file selection.
+﻿# Dot-sourced after the isolated synthetic project and native file selection.
 function Read-KnowriftCheck {
     $data = & py.exe -3.12 -B -X utf8 (Join-Path $PSScriptRoot 'verify_checks.py') read (Join-Path $workspace 'knowrift.sqlite3')
     if ($LASTEXITCODE -ne 0) { throw 'Isolated checkpoint read failed' }
@@ -28,7 +28,12 @@ if ($VerifyHybrid) {
         $queryField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('地址空间')
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '搜索' } 'search submit')
         $null = Wait-KnowriftUi { Find-KnowriftText '结果绑定范围版本' } 'search response' 310
-        $result.hybrid = if (Find-KnowriftText 'BM25 + BGE-M3') { 'HYBRID' } else { 'KEYWORD_ONLY' }
+        $result.hybrid = if (Find-KnowriftText '仅关键词检索') { 'KEYWORD_ONLY' } elseif (Find-KnowriftText 'BM25 + BGE-M3') { 'HYBRID' } else { 'UNKNOWN' }
+        if ($ExpectKeywordOnly) {
+            if ($result.hybrid -ne 'KEYWORD_ONLY') { throw 'Expected keyword-only search fallback' }
+            $null = Wait-KnowriftUi { Find-KnowriftText '本地向量模型不可用，仅显示关键词结果' } 'degradation gap notice' 3
+            $result.degradation = 'KEYWORD_ONLY with visible gap and keyword results'
+        }
         Save-KnowriftScreen '00-search.png'
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '回看原文位置' } 'search result')
         $null = Wait-KnowriftUi { Find-KnowriftText '原文 · 同名资料.md' } 'original locator'
@@ -120,6 +125,9 @@ if ($result.final.shown -ne 1 -or $result.final.answers -ne 0 -or $result.final.
     $result.final.question -ne $result.initial.question -or $result.final.text -ne $text) { throw 'Unexpected restored position' }
 Save-KnowriftScreen '05-recovered.png'
 Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '返回项目' } 'leave check')
+$saveExit = $null
+try { $saveExit = Wait-KnowriftUi { Find-KnowriftButton '保存并退出' } 'end-check confirmation' 4 } catch {}
+if ($saveExit) { Invoke-KnowriftButton $saveExit }
 $null = Wait-KnowriftUi { Find-KnowriftButton '开始日常检验' } 'returned project'
 $result.exited = Read-KnowriftCheck
 Start-Sleep -Milliseconds 1600
