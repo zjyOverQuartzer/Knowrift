@@ -22,6 +22,12 @@ public final class ModelSettings {
     private static final long TEST_WINDOW_MS = 5000;
     private static final String SCOPE = digest("synthetic-probe/v1:model,max_tokens,stream,messages;no-project");
     private final WorkspaceDatabase db;
+    private LivePractice practice;
+
+    public ModelSettings(WorkspaceDatabase db, app.knowrift.session.api.Checks checks) throws SQLException {
+        this(db);
+        practice = new LivePractice(db, (WorkspaceChecks) checks);
+    }
     private boolean enabled;
     private Pending pending;
     private java.net.Socket inFlight;
@@ -42,6 +48,17 @@ public final class ModelSettings {
 
     public synchronized Map<String, Object> handle(JsonNode frame) throws SQLException {
         return switch (str(frame, "op")) {
+            case "practice" -> {
+                if (practice == null) yield error("INVALID_SETTINGS_REQUEST");
+                if (LivePractice.local(str(frame,"action"))) yield practice.run(frame);
+                try (var conn = db.connect()) {
+                    var c = active(conn);
+                    if (!"DeepSeek".equals(c.provider()) || !"https://api.deepseek.com".equals(c.endpoint())
+                            || !"deepseek-flash".equals(c.model()) || ref(c).isEmpty()
+                            || number(frame,"configVersion") != c.version()) yield error("STALE_CONFIG");
+                    yield practice.run(frame);
+                }
+            }
             case "read" -> view();
             case "receipt" -> receipt(frame);
             case "save" -> save(frame);

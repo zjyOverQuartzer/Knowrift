@@ -52,10 +52,11 @@ final class CoreLauncher {
             if (!capabilities.contains("projects.read")) throw new IOException("Required capability absent");
             stage = "DATABASE_UNAVAILABLE";
             var database = WorkspaceDatabase.open(workspace);
-            var modelSettings = capabilities.contains("model.settings") ? new ModelSettings(database) : null;
+            var checks = database.checks(instance, token);
+            var modelSettings = capabilities.contains("model.settings") ? new ModelSettings(database, checks) : null;
             stage = "LISTEN_FAILED";
             try (var materials = database.materials(instance, token);
-                 var server = CoreServer.start(database.projects(), materials, database.checks(instance, token), instance, token)) {
+                 var server = CoreServer.start(database.projects(), materials, checks, instance, token)) {
                 send(output, Map.of("type", "ready", "coreInstanceId", instance, "major", 1, "minor", 0,
                         "capabilities", capabilities, "host", "127.0.0.1", "port", server.port()));
                 ready = true;

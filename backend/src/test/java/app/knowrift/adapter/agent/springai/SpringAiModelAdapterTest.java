@@ -29,6 +29,13 @@ class SpringAiModelAdapterTest {
     }
 
     @Test
+    void rejectsAmbiguousCompletions() {
+        var first = new Generation(new AssistantMessage("first"));
+        var adapter = new SpringAiModelAdapter(prompt -> new ChatResponse(List.of(first, first)));
+        assertThrows(IllegalStateException.class, () -> adapter.complete("ping"));
+    }
+
+    @Test
     void rejectsMissingOutput() {
         var adapter = new SpringAiModelAdapter(prompt -> new ChatResponse(List.of()));
         assertThrows(IllegalStateException.class, () -> adapter.complete("ping"));

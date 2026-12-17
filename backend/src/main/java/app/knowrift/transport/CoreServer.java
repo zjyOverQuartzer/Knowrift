@@ -261,6 +261,17 @@ public final class CoreServer implements AutoCloseable {
                         "presentationId", "visibleQuestionId", "event", "occurredAtTickMs");
                 if (!sid.equals(field(node, "sessionId")) || !"TEXT_VISIBLE".equals(field(node, "event"))) throw invalid();
                 result = checks.present(identity, key, numeric(node, "occurredAtTickMs"));
+            } else if ("hints".equals(parts[4])) {
+                fields(node, "requestId", "idempotencyKey", "projectId", "draftId", "expectedContentVersion",
+                        "presentationId", "visibleQuestionId");
+                result = checks.hint(identity, key, null, "REQUEST", 0);
+            } else if ("hint-deliveries".equals(parts[4])) {
+                fields(node, "requestId", "idempotencyKey", "projectId", "draftId", "expectedContentVersion",
+                        "presentationId", "visibleQuestionId", "hintId", "state", "channel", "occurredAtTickMs");
+                var state = field(node, "state");
+                if (!"TEXT".equals(field(node, "channel")) ||
+                        !("UNRESOLVED".equals(state) || "SHOWN".equals(state))) throw invalid();
+                result = checks.hint(identity, key, field(node, "hintId"), state, numeric(node, "occurredAtTickMs"));
             } else if ("inputs".equals(parts[4])) {
                 fields(node, "requestId", "idempotencyKey", "projectId", "draftId", "expectedContentVersion", "presentationId",
                         "visibleQuestionId", "action", "segmentId", "expectedInputVersion", "text");
@@ -345,6 +356,12 @@ public final class CoreServer implements AutoCloseable {
                 fields(node,"action","projectId","sessionId","answerId","idempotencyKey");
                 return (Map<String,Object>) checks.retryReceipt(project,sid,field(node,"answerId"),field(node,"idempotencyKey"));
             }
+            if ("review".equals(action)) {
+                fields(node,"action","projectId","sessionId","draftId","expectedContentVersion","answerId","prior","reason","idempotencyKey");
+                var result=checks.review(project,sid,field(node,"draftId"),numeric(node,"expectedContentVersion"),
+                        field(node,"answerId"),field(node,"prior"),field(node,"reason"),field(node,"idempotencyKey"));
+                return (Map<String,Object>) json.convertValue(result.data(),Map.class);
+            }
             if ("progress".equals(action)) {
                 fields(node,"action","projectId","sessionId","draftId","expectedContentVersion","questionId","answerId","idempotencyKey");
                 return (Map<String,Object>) checks.progress(project,sid,field(node,"draftId"),numeric(node,"expectedContentVersion"),field(node,"questionId"),field(node,"answerId"),field(node,"idempotencyKey")).data();
@@ -399,7 +416,9 @@ public final class CoreServer implements AutoCloseable {
         }
         var segments = path.split("/", -1);
         if (segments.length == 5 && segments[2].equals("projects") && segments[4].equals("scope")) {
-            fields(body, "requestId", "idempotencyKey", "projectId", "expectedScopeVersion", "materialRevisionIds");
+            var edit=body.path("graphEdit");
+            if(edit.isMissingNode()) fields(body, "requestId", "idempotencyKey", "projectId", "expectedScopeVersion", "materialRevisionIds");
+            else fields(body, "requestId", "idempotencyKey", "projectId", "expectedScopeVersion", "materialRevisionIds","graphEdit");
             var project = identifier(decode(segments[3]));
             if (!project.equals(field(body, "projectId"))) throw invalid();
             var expected = body.path("expectedScopeVersion");
@@ -412,6 +431,13 @@ public final class CoreServer implements AutoCloseable {
                 var id = identifier(version.stringValue(null));
                 if (!seen.add(id)) throw invalid();
                 ids.add(id);
+            }
+            if(!edit.isMissingNode()) {
+                fields(edit,"action","src","dst","reason","importance");
+                if(!edit.path("importance").isInt()) throw invalid();
+                return materials.reviseGraph(project,field(body,"idempotencyKey"),expected.longValue(),List.copyOf(ids),
+                        new Materials.GraphEdit(field(edit,"action"),field(edit,"src"),field(edit,"dst"),
+                                field(edit,"reason"),edit.path("importance").asInt()));
             }
             return materials.selectScope(project, field(body, "idempotencyKey"), expected.longValue(), List.copyOf(ids));
         }
@@ -427,6 +453,12 @@ public final class CoreServer implements AutoCloseable {
         }
         if (segments.length >= 5 && segments[2].equals("projects")) {
             var project = identifier(decode(segments[3]));
+            if (segments.length == 5 && segments[4].equals("search")) {
+                only(query, "scopeVersion", "q", "limit");
+                var version = number(required(query, "scopeVersion"));
+                int limit = query.containsKey("limit") ? Math.toIntExact(number(query.get("limit"))) : 8;
+                return materials.search(project, version, required(query, "q"), limit);
+            }
             if (segments.length == 5 && segments[4].equals("scope")) {
                 only(query, "scopeVersion");
                 return materials.readScope(project, query.containsKey("scopeVersion")

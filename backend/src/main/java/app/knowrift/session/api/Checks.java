@@ -31,11 +31,13 @@ public interface Checks {
     Object visible(String project, String session, String draft, String presentation, long cv, long cp);
     List<String> checklist(String project, String session);
     Result present(Identity identity, String key, long tick);
+    Result hint(Identity identity, String key, String hintId, String state, long tick);
     Result edit(Identity identity, String key, String segment, long version, String text);
     long clock(Identity identity, String segment, long delta);
     Result retry(String project, String session, String draft, long contentVersion, String answer,
                  String previousAttempt, String key, long submittedAt, long deadline);
     Object retryReceipt(String project, String session, String answer, String key);
+    Result review(String project,String session,String draft,long cv,String aid,String prior,String reason,String key);
     Result progress(String project, String session, String draft, long contentVersion,
                     String question, String answer, String key);
     Result close(String project,String session,String draft,long cv,String base,String operation,String key,long sourceCp);

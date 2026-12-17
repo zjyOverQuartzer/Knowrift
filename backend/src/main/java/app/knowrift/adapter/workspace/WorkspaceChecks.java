@@ -1,5 +1,7 @@
 package app.knowrift.adapter.workspace;
 
+import app.knowrift.agent.FixtureCheck;
+import app.knowrift.adapter.agent.springai.SpringAiModelAdapter;
 import app.knowrift.session.api.Checks;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -21,12 +23,10 @@ import tools.jackson.databind.node.ObjectNode;
 final class WorkspaceChecks implements Checks {
     private static final JsonMapper JSON = new JsonMapper();
     private static final String FIXTURE = "# 知隙检验夹具\n\n进程拥有独立的地址空间。\n\n同一进程的线程共享地址空间。";
-    private static final List<String> TITLES = List.of("进程地址空间", "线程共享边界");
-    private static final List<String> PROMPTS = List.of("不同进程如何隔离各自的地址空间？", "同一进程内的线程共享什么？");
-    private static final List<String> RUBRIC = List.of("进程各有独立的地址空间", "同一进程内的线程共享地址空间");
     private final WorkspaceDatabase database;
     private final ImportFiles files;
     private final boolean fixture;
+    private final FixtureCheck localCheck = new FixtureCheck(SpringAiModelAdapter::forLocalFixture);
     private final Path workspace;
     private final Path summaries;
     private static final java.util.concurrent.ExecutorService SUMMARIES = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
@@ -44,10 +44,13 @@ final class WorkspaceChecks implements Checks {
         this.workspace = workspace;
         this.summaries = workspace.resolve("summaries");
         this.fixture = fixture;
+        SUMMARIES.execute(this::drainSummaries);
     }
 
     private record Row(String session, String draft, long cv, long cp, long elapsed, String base, ObjectNode position) {}
-    private record Source(String revision, String fragment) {}
+    record Source(String revision, String fragment, String markdown, int start, int end) {
+        Source(String revision, String fragment, String markdown) { this(revision,fragment,markdown,0,markdown.length()); }
+    }
 
     public Result start(String project, String scopeRef, String key) {
         return write((db, now) -> {
@@ -65,12 +68,14 @@ final class WorkspaceChecks implements Checks {
             position.putObject("input").put("kind", "TEXT").put("inputVersion", 0).put("segmentId", id()).put("text", "");
             execute(db, "INSERT INTO session(sid,project_id,mode,topic) VALUES(?,?,'DAILY',?)", sid, project, "地址空间");
             execute(db, "INSERT INTO draft VALUES(?,?,NULL,'ACTIVE',0,0,0,?)", sid, did, position.toString());
-            for (int i = 0; i < TITLES.size(); i++) {
-            var item = id();
-            var question = i == 0 ? qid : id();
-                execute(db, "INSERT INTO check_item VALUES(?,?,?,?,NULL)", sid, item, did, TITLES.get(i));
-                execute(db, "INSERT INTO rubric VALUES(?,?,?,?)", sid, item, id(), RUBRIC.get(i));
-                execute(db, "INSERT INTO question VALUES(?,?,?,?,0,1,?,'LOCAL','VERIFIED')", sid, question, item, did, PROMPTS.get(i));
+            var items = localCheck.prepare(source.markdown);
+            for (int i = 0; i < items.size(); i++) {
+                var candidate = items.get(i);
+                var item = id();
+                var question = i == 0 ? qid : id();
+                execute(db, "INSERT INTO check_item VALUES(?,?,?,?,NULL)", sid, item, did, candidate.title());
+                execute(db, "INSERT INTO rubric VALUES(?,?,?,?)", sid, item, id(), candidate.requirement());
+                execute(db, "INSERT INTO question VALUES(?,?,?,?,0,1,?,'LOCAL','VERIFIED')", sid, question, item, did, candidate.prompt());
                 execute(db, "INSERT INTO question_source(sid,qid,source_id,revision_id,fragment_id) VALUES(?,?,?,?,?)",
                         sid, question, id(), source.revision, source.fragment);
             }
@@ -81,6 +86,10 @@ final class WorkspaceChecks implements Checks {
     }
 
     private Source source(Connection db, String project, String scopeRef) throws SQLException {
+        return sources(db, project, scopeRef, false).get(0);
+    }
+
+    List<Source> sources(Connection db, String project, String scopeRef, boolean live) throws SQLException {
         var requested = query(db, "SELECT project_id FROM material_project_scope WHERE scope_ref=?", r -> r.getString(1), scopeRef);
         if (requested == null) throw stale();
         if (!project.equals(requested)) throw reject(403, "SCOPE_FORBIDDEN", "STOP");
@@ -88,7 +97,7 @@ final class WorkspaceChecks implements Checks {
                 SELECT 1 FROM material_project_scope s JOIN material_project_scope_current c USING(project_id,scope_version)
                 WHERE s.project_id=? AND s.scope_ref=?
                 """, r -> r.getInt(1), project, scopeRef) == null) throw stale();
-        if (!fixture) throw reject(409, "SOURCE_FIXTURE_UNAVAILABLE", "EDIT");
+        if (!live && !fixture) throw reject(409, "SOURCE_FIXTURE_UNAVAILABLE", "EDIT");
         try (var stmt = prepare(db, """
                 SELECT r.revision_id,t.byte_count,t.source_hash,r.source_version,r.parse_version,r.chunk_version,
                        f.fragment_id,f.content_hash,b.ordinal,b.line_start,b.line_end,f.locator,r.document_id,r.scope_hash,r.fragment_count
@@ -99,29 +108,61 @@ final class WorkspaceChecks implements Checks {
                 JOIN material_fragment f USING(project_id,revision_id)
                 JOIN material_fragment_text b USING(project_id,revision_id,fragment_id)
                 WHERE s.project_id=? AND s.scope_ref=? AND r.state='READY' AND t.state='SUCCEEDED'
+                ORDER BY m.ordinal,b.ordinal
                 """, project, scopeRef); var rows = stmt.executeQuery()) {
-            if (rows.next()) {
+            var sources = new java.util.ArrayList<Source>();
+            var documents = new java.util.LinkedHashMap<String,ImportFiles.Parsed>();
+            int verifiedFragments = 0;
+            while (rows.next()) {
+                if (!live && sources.size() >= 1) throw fixtureUnavailable();
                 var revision = rows.getString(1);
-                var raw = files.readManaged(revision, rows.getInt(2), rows.getString(3));
-                var parsed = ImportFiles.parse(raw);
-                if (parsed.fragments().size() != 1) throw fixtureUnavailable();
-                var part = parsed.fragments().get(0);
+                var parsed = documents.get(revision);
+                if (parsed == null) {
+                    parsed = ImportFiles.parse(WorkspaceMaterials.content(db,files,project,revision,rows.getInt(2),rows.getString(3)).getBytes(StandardCharsets.UTF_8));
+                    documents.put(revision,parsed);
+                }
+                int ordinal = rows.getInt(9);
+                if (ordinal < 0 || ordinal >= parsed.fragments().size()) throw fixtureUnavailable();
+                var part = parsed.fragments().get(ordinal);
                 var body = parsed.text().substring(part.start(), part.end());
+                var excerpt = parsed.fragments().size() == 1 ? parsed.text() : body.stripTrailing();
                 var locator = JSON.readTree(rows.getString(12));
-                if (FIXTURE.equals(parsed.text().replace("\r\n", "\n").stripTrailing())
+                if ((live ? !excerpt.isBlank() && parsed.reason() == null
+                          : FIXTURE.equals(parsed.text().replace("\r\n", "\n").stripTrailing()))
                         && rows.getString(3).equals(rows.getString(4))
-                        && "markdown-v1".equals(rows.getString(5))
-                        && "markdown-v1".equals(rows.getString(6))
+                        && ("markdown-v1".equals(rows.getString(5)) || live && "mineru-4.3".equals(rows.getString(5)))
+                        && rows.getString(5).equals(rows.getString(6))
                         && ImportFiles.sha(body.getBytes(StandardCharsets.UTF_8)).equals(rows.getString(8))
-                        && "f1".equals(rows.getString(7)) && rows.getInt(9) == 0
+                        && ("f" + (ordinal + 1)).equals(rows.getString(7))
                         && rows.getInt(10) == part.lineStart() && rows.getInt(11) == part.lineEnd()
                         && locator.path("start").asInt(-1) == part.start() && locator.path("end").asInt(-1) == part.end()
-                        && revision.equals(rows.getString(13)) && rows.getInt(15) == 1
+                        && revision.equals(rows.getString(13)) && rows.getInt(15) == parsed.fragments().size()
                         && ImportFiles.sha(("WHOLE_DOCUMENT:" + rows.getString(3)).getBytes(StandardCharsets.UTF_8)).equals(rows.getString(14))) {
-                    var result = new Source(revision, rows.getString(7));
-                    if (!rows.next()) return result;
-                }
+                    verifiedFragments++;
+                    if (live) {
+                        for (int offset = 0; offset < excerpt.length();) {
+                            int end = Math.min(excerpt.length(), offset + 400);
+                            if (end < excerpt.length()) {
+                                int boundary = excerpt.lastIndexOf('\n', end);
+                                if (boundary > offset + 120) end = boundary;
+                                if (end > offset && Character.isHighSurrogate(excerpt.charAt(end - 1))) end--;
+                            }
+                            if (end <= offset) throw fixtureUnavailable();
+                            sources.add(new Source(revision, rows.getString(7), excerpt.substring(offset,end),
+                                    part.start() + offset, part.start() + end));
+                            offset = end;
+                            while (offset < excerpt.length() && excerpt.charAt(offset) == '\n') offset++;
+                        }
+                    } else sources.add(new Source(revision, rows.getString(7), excerpt));
+                } else throw fixtureUnavailable();
             }
+            int members = query(db, """
+                SELECT count(*) FROM material_project_scope JOIN material_project_scope_member USING(project_id,scope_version)
+                WHERE project_id=? AND scope_ref=?
+                """, r -> r.getInt(1), project, scopeRef);
+            if (!sources.isEmpty() && members == documents.size()
+                    && verifiedFragments == documents.values().stream().mapToInt(p -> p.fragments().size()).sum())
+                return List.copyOf(sources);
         } catch (IOException error) {
             throw reject(409, "SOURCE_FIXTURE_UNAVAILABLE", "EDIT");
         }
@@ -145,7 +186,7 @@ final class WorkspaceChecks implements Checks {
                 if (state == null) throw stale();
                 result.put("status", "TIMED_OUT".equals(state) ? "INCOMPLETE" : "ACCEPTED");
                 result.put("currentAttempt", currentAttempt(db, session, String.valueOf(result.get("answerId"))));
-                var adopted = query(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id) SELECT a.eid FROM adoption a JOIN layers l ON l.did=a.did WHERE a.sid=? AND a.aid=? ORDER BY l.depth LIMIT 1",r->r.getString(1),row.draft,session,session,result.get("answerId"));
+                var adopted = adoptedEvaluation(db, session, row.draft, String.valueOf(result.get("answerId")));
                 result.put("adoptedEvaluationId", adopted);
                 if("ENDED".equals(text(row.position.path("presentation"),"phase"))) result.put("status", "COMPLETED");
             }
@@ -162,11 +203,23 @@ final class WorkspaceChecks implements Checks {
             var view = new LinkedHashMap<String, Object>(Map.of("sessionId", session, "draftId", draft,
                     "presentationId", presentation, "contentVersion", cv, "checkpointVersion", cp,
                     "mode", "DAILY", "phase", phase, "allowedActions", List.of("EXIT")));
+            var reviews=new java.util.ArrayList<Map<String,String>>();
+            try(var stmt=prepare(db,"SELECT a.aid,q.prompt FROM answer a JOIN question q USING(sid,qid) WHERE a.sid=? ORDER BY a.rowid",session);
+                var rows=stmt.executeQuery()) {
+                while(rows.next()) {
+                    var aid=rows.getString(1);
+                    var eid=adoptedEvaluation(db,session,draft,aid);
+                    if(eid!=null && !"FOLLOW_UP".equals(progression(db,session,eid).decision())) reviews.add(Map.of("answer",aid,"prompt",rows.getString(2),"evaluation",eid,
+                        "conclusion",query(db,"SELECT conclusion FROM evaluation WHERE sid=? AND eid=?",r->r.getString(1),session,eid)));
+                }
+            }
+            view.put("reviews",reviews);
             if ("WAITING".equals(phase) || "ENDED".equals(phase)) return view;
             if (!"PRESENTING".equals(phase) && !"ANSWERING".equals(phase) && !"REVIEWING".equals(phase)) throw stale();
             var question = text(shown, "visibleQuestionId");
-            var prompt = query(db, "SELECT prompt,snapshot_version FROM question WHERE sid=? AND qid=?",
-                    r -> Map.of("questionText", r.getString(1), "visibleSnapshotVersion", r.getLong(2)), session, question);
+            var prompt = query(db, "SELECT prompt,snapshot_version,ordinal FROM question WHERE sid=? AND qid=?",
+                    r -> Map.of("questionText", r.getString(1), "visibleSnapshotVersion", r.getLong(2),
+                            "followUpIndex", r.getInt(3)), session, question);
             if (prompt == null) throw stale();
             view.putAll(prompt);
             view.put("visibleQuestionId", question);
@@ -177,16 +230,30 @@ final class WorkspaceChecks implements Checks {
             });
             view.put("input", row.position.path("input"));
             view.put("deliveredHints", List.of());
+            var hint = row.position.path("hint");
+            var hintState = hint.path("state").stringValue("");
+            if ("SHOWN".equals(hintState)) {
+                view.put("hint", hint);
+                view.put("deliveredHints", List.of(hint));
+            } else if ("UNRESOLVED".equals(hintState)) {
+                view.put("hint", Map.of("hintId", text(hint,"hintId"), "state", hintState));
+            }
             view.put("questionId",question);
             var answer=row.position.path("answerId").stringValue(null); view.put("answerId",answer);
             if(answer!=null){
+                if ("ACCEPTED".equals(row.position.path("input").path("kind").asText())) {
+                    var confirmed = query(db, "SELECT confirmed_text FROM answer WHERE sid=? AND aid=? AND qid=?",
+                            r -> r.getString(1), session, answer, question);
+                    if (confirmed == null) throw stale();
+                    view.put("input", row.position.withObject("input").deepCopy().put("text", confirmed));
+                }
                 view.put("currentAttempt",currentAttempt(db,session,answer));
-                var eid=query(db,"SELECT eid FROM adoption WHERE sid=? AND did=? AND aid=?",r->r.getString(1),session,draft,answer);
+                var eid = adoptedEvaluation(db, session, draft, answer);
                 view.put("adoptedEvaluationId",eid);
                 if(eid!=null){
-                    var findings=new java.util.ArrayList<Map<String,Object>>();
-                    try(var stmt=prepare(db,"SELECT judgement,requirement,reason FROM finding f JOIN rubric r USING(sid,item_id,point_id) WHERE f.sid=? AND f.eid=? ORDER BY r.rowid",session,eid);var rs=stmt.executeQuery()){while(rs.next())findings.add(Map.of("status",rs.getString(1),"title",rs.getString(2),"detail",rs.getString(3)));}
-                    view.put("feedback",Map.of("summary","逐要点评价已完成","findings",findings));
+                    boolean follow = "FOLLOW_UP".equals(progression(db, session, eid).decision());
+                    view.put("willFollowUp", follow);
+                    view.put("feedback", feedback(db, session, eid, follow));
                     view.put("allowedActions",List.of("CHECK_RECEIPT","PROGRESS","EXIT"));
                 }
             }
@@ -226,6 +293,60 @@ final class WorkspaceChecks implements Checks {
             execute(db, "INSERT INTO presentation_receipt VALUES(?,?,?,?,?,?,'TEXT_VISIBLE',?)", row.session, row.draft,
                     key, hash, identity.presentation(), identity.question(), row.cp + 1);
             return new Result(201, presentationResult(key, identity.presentation(), "TEXT_VISIBLE", row.cp + 1));
+        });
+    }
+
+    @Override
+    public Result hint(Identity identity, String key, String hintId, String state, long tick) {
+        return write((db, now) -> {
+            var row = matching(db, identity, "ANSWERING");
+            if (!fixture || !"TEXT".equals(text(row.position.path("input"), "kind"))
+                    || !"TEXT".equals(text(row.position.path("presentation"), "channel"))) throw stale();
+            String owner = identity.project() + "/" + row.session + "/" + row.draft;
+            String hash = digest(identity, hintId, state, tick);
+            var replay = receipt(db, "check.hint", owner, key, hash);
+            if (replay != null) return new Result(200, replay);
+            var target = query(db, """
+                    SELECT q.item_id,i.concept_id,r.point_id FROM question q
+                    JOIN session s USING(sid) JOIN check_item i USING(sid,item_id)
+                    JOIN rubric r USING(sid,item_id)
+                    WHERE q.sid=? AND q.qid=? AND s.mode='DAILY'
+                    """, r -> new String[]{r.getString(1),r.getString(2),r.getString(3)},row.session,identity.question());
+            if (target == null) throw stale();
+            var hint = row.position.withObject("hint");
+            String before = hint.path("state").stringValue("");
+            boolean request = "REQUEST".equals(state);
+            if (request && before.isEmpty()) {
+                String content = switch (target[1]) {
+                    case "进程地址空间" -> "想一想，两个进程使用相同的虚拟地址时，访问的一定是同一份数据吗？";
+                    case "线程共享边界" -> "想一想，为什么同一进程中的两个线程可以读写同一个全局变量？";
+                    default -> throw stale();
+                };
+                hint.put("hintId", id()).put("text", content).put("pointId",target[2])
+                        .put("state",state).put("generatedAt",now).put("contentVersion",row.cv);
+            } else if (!request) {
+                if (!hintId.equals(text(hint,"hintId")) || tick < 0) throw stale();
+                if (!before.equals(state)) {
+                    if (!("REQUEST".equals(before) && "UNRESOLVED".equals(state))
+                            && !("UNRESOLVED".equals(before) && "SHOWN".equals(state))) throw stale();
+                    hint.put("state",state).put("channel","TEXT").put("occurredAtTickMs",tick);
+                    if ("SHOWN".equals(state)) hint.put("start",0).put("end",text(hint,"text").length());
+                }
+            }
+            String current = text(hint, "state");
+            boolean changed = !before.equals(current);
+            if (changed) {
+                long seq = query(db,"SELECT coalesce(max(seq),0)+1 FROM interaction WHERE sid=? AND item_id=?",
+                        r -> r.getLong(1),row.session,target[0]);
+                execute(db,"INSERT INTO interaction VALUES(?,?,?,?,?,?,?,?,?)",row.session,target[0],seq,
+                        identity.question(),row.draft,"hint:" + text(hint,"hintId") + ":" + current,
+                        request ? "HINT_REQUEST" : "HINT_DELIVERY",now,hint.toString());
+                merge(db,row,row.elapsed);
+            }
+            var data = Map.of("hintId",text(hint,"hintId"),"text",text(hint,"text"),"state",current,
+                    "contentVersion",row.cv,"checkpointVersion",row.cp+(changed ? 1 : 0));
+            saveReceipt(db,"check.hint",owner,key,hash,data);
+            return new Result(changed ? 201 : 200,data);
         });
     }
 
@@ -317,28 +438,54 @@ final class WorkspaceChecks implements Checks {
         return write((db,now) -> {
             authorize(db,project,session);
             var replay = receipt(db,"check.progress",project+"/"+session+"/"+draft,key,hash);
-            if (replay != null) return new Result(200,replay);
+            if (replay != null) return new Result(200, JSON.convertValue(replay, Map.class));
             var row = active(db,project,session);
             if (!row.draft.equals(draft) || row.cv != cv || !question.equals(text(row.position,"questionId"))
                     || !answer.equals(text(row.position,"answerId"))) throw stale();
-            var adopted = query(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id) SELECT a.eid FROM adoption a JOIN layers l ON l.did=a.did JOIN evaluation e ON e.sid=a.sid AND e.eid=a.eid JOIN attempt t ON t.sid=e.sid AND t.aid=e.aid AND t.tid=e.tid WHERE a.sid=? AND a.aid=? AND t.state='COMPLETED' ORDER BY l.depth LIMIT 1",r->r.getString(1),draft,session,session,answer);
+            var adopted = adoptedEvaluation(db, session, draft, answer);
             if (adopted == null) throw stale();
             var item = query(db,"SELECT item_id FROM question WHERE sid=? AND qid=?",r->r.getString(1),session,question);
-            var next = query(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id), origin AS (SELECT q.item_id,i.rowid item_row,l.depth FROM question q JOIN check_item i ON i.sid=q.sid AND i.item_id=q.item_id JOIN layers l ON l.did=i.did WHERE q.sid=? AND q.qid=?) SELECT q.qid FROM question q JOIN check_item i ON i.sid=q.sid AND i.item_id=q.item_id JOIN layers l ON l.did=i.did JOIN origin o ON 1=1 WHERE q.sid=? AND (l.depth<o.depth OR (l.depth=o.depth AND (i.rowid>o.item_row OR (i.item_id=o.item_id AND q.ordinal>(SELECT ordinal FROM question WHERE sid=? AND qid=?)))) ORDER BY l.depth DESC,i.rowid,q.ordinal LIMIT 1",r->r.getString(1),draft,session,session,question,session,session,question);
+            var next = query(db, """
+                    WITH RECURSIVE layers(did,depth) AS (
+                        SELECT ?,0 UNION ALL
+                        SELECT p.did,l.depth+1 FROM layers l
+                        JOIN draft d ON d.sid=? AND d.did=l.did
+                        JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id
+                    ), ordered AS (
+                        SELECT q.qid, lead(q.qid) OVER (ORDER BY l.depth DESC,i.rowid,q.ordinal) AS next_qid
+                        FROM question q JOIN check_item i ON i.sid=q.sid AND i.item_id=q.item_id
+                        JOIN layers l ON l.did=i.did WHERE q.sid=? AND q.did IN (SELECT did FROM layers)
+                    )
+                    SELECT next_qid FROM ordered WHERE qid=?
+                    """, r -> r.getString(1), draft, session, session, question);
             var source=query(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id) SELECT s.revision_id,s.fragment_id FROM question_source s JOIN layers l ON l.did=(SELECT did FROM question WHERE sid=s.sid AND qid=s.qid) WHERE s.sid=? AND s.qid=? ORDER BY l.depth LIMIT 1",r->new String[]{r.getString(1),r.getString(2)},draft,session,session,question);
             if(source==null || source[0]==null || source[1]==null) throw reject(409,"SOURCE_UNAVAILABLE","STOP");
-            var progressionDraft=query(db,"SELECT did FROM adoption WHERE sid=? AND aid=? AND eid=?",r->r.getString(1),session,answer,adopted);
-            execute(db,"INSERT INTO advancement VALUES(?,?,?,?,?,?,?,?)",session,question,item,draft,answer,adopted,"PASSED",next);
-            execute(db,"INSERT INTO progress(sid,did,item_id,mastery,followups,elapsed_ms) VALUES(?,?,?,'PASSED',0,?) ON CONFLICT(sid,did,item_id) DO UPDATE SET mastery='PASSED',followups=0,elapsed_ms=excluded.elapsed_ms",session,draft,item,row.elapsed);
-            var oldPosition = row.position.deepCopy();
+            var plan = progression(db, session, adopted);
+            String decision = plan.decision();
+            boolean follow = "FOLLOW_UP".equals(decision);
+            int count = plan.ordinal() + (follow ? 1 : 0);
+            if (follow) {
+                next = id();
+                execute(db,"INSERT INTO question VALUES(?,?,?,?,?,1,?,'LOCAL','VERIFIED')",
+                        session,next,item,draft,count,FixtureCheck.followUp(plan.mainPrompt(),count));
+                execute(db,"INSERT INTO question_source(sid,qid,source_id,revision_id,fragment_id) VALUES(?,?,?,?,?)",
+                        session,next,id(),source[0],source[1]);
+            }
+            execute(db,"INSERT INTO advancement VALUES(?,?,?,?,?,?,?,?)",session,question,item,draft,answer,adopted,decision,next);
+            execute(db,"""
+                    INSERT INTO progress(sid,did,item_id,mastery,followups,elapsed_ms) VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(sid,did,item_id) DO UPDATE SET mastery=excluded.mastery,
+                        followups=excluded.followups,elapsed_ms=excluded.elapsed_ms
+                    """,session,draft,item,follow ? "IN_PROGRESS" : decision,count,row.elapsed);
             if (next != null) {
+                row.position.remove("hint");
                 row.position.put("questionId",next); row.position.remove("answerId"); row.position.remove("attemptId"); row.position.remove("questionAnswerId"); row.position.remove("adoptedEvaluationId");
                 var shown=row.position.withObject("presentation"); shown.put("presentationId",id()).put("visibleQuestionId",next).put("phase","PRESENTING").put("channel","TEXT").put("elapsedMs",0).put("canContinue",false);
                 row.position.put("status","ACTIVE").remove("contentVersion");
                 row.position.withObject("input").put("kind","TEXT").put("inputVersion",0).put("segmentId",id()).put("text","");
             } else { row.position.withObject("presentation").put("phase","ENDED").put("canContinue",false); row.position.put("status","COMPLETED"); }
             if(execute(db,"UPDATE draft SET cv=cv+1,cp=cp+1,position_json=? WHERE sid=? AND did=? AND cv=? AND cp=?",row.position.toString(),session,draft,cv,row.cp)!=1) throw stale();
-            var data=new LinkedHashMap<String,Object>(); data.put("idempotencyKey",key); data.put("questionId",question); data.put("answerId",answer); data.put("adoptedEvaluationId",adopted); data.put("decision","PASSED"); data.put("nextQuestionId",next); data.put("progressionPending",false); data.put("contentVersion",cv+1); data.put("checkpointVersion",row.cp+1);
+            var data=new LinkedHashMap<String,Object>(); data.put("idempotencyKey",key); data.put("questionId",question); data.put("answerId",answer); data.put("adoptedEvaluationId",adopted); data.put("decision",decision); data.put("nextQuestionId",next); data.put("progressionPending",false); data.put("contentVersion",cv+1); data.put("checkpointVersion",row.cp+1);
             saveReceipt(db,"check.progress",project+"/"+session+"/"+draft,key,hash,data); return new Result(201,data);
         });
     }
@@ -356,7 +503,9 @@ final class WorkspaceChecks implements Checks {
             if("DISCARD".equals(operation)){
                 execute(db,"INSERT INTO op_receipt VALUES(?,?,?,'DISCARD',?,?,NULL,NULL,NULL,?)",session,key,draft,hash,cv,now);
             var baseDraft=query(db,"SELECT did FROM savepoint_record WHERE sid=? AND save_id IS ?",r->r.getString(1),session,base);
-            if(baseDraft!=null) cleanupDraftRows(db,session,draft,baseDraft);
+            execute(db,"UPDATE outbox SET state='CANCELLED',finished_at=max(created_at,?),worker_id=NULL,claimed_at=NULL,lease_until=NULL WHERE sid=? AND did=? AND state IN ('PENDING','CLAIMED','RUNNING')",now,session,draft);
+            execute(db,"UPDATE attempt SET state='CANCELLED',reason='DISCARDED',retryable=0 WHERE sid=? AND did=? AND state IN ('QUEUED','RUNNING')",session,draft);
+            if(baseDraft!=null) cleanupDraftRows(db,session,draft);
             execute(db,"UPDATE draft SET state='DISCARDED',cp=cp+1 WHERE sid=? AND did=? AND state='ACTIVE' AND cv=? AND cp=?",session,draft,cv,row.cp);
                 return new Result(200,operationResult(operation,null,base));
             }
@@ -427,7 +576,32 @@ final class WorkspaceChecks implements Checks {
     }
 
     @Override public Object savepoint(String project,String session,String savepoint){return read(db->{authorize(db,project,session);var row=query(db,"SELECT s.mode,p.finished,p.did,t.audience,t.state FROM savepoint_record p JOIN session s USING(sid) JOIN summary_task t ON t.sid=p.sid AND t.save_id=p.save_id WHERE p.sid=? AND p.save_id=?",r->new Object[]{r.getString(1),r.getBoolean(2),r.getString(3),r.getString(4),r.getString(5)},session,savepoint);if(row==null)throw reject(404,"RESOURCE_NOT_FOUND","STOP"); var qs=new java.util.ArrayList<Map<String,Object>>();
-        try(var stmt=prepare(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id), questions AS (SELECT q.qid,q.prompt,q.item_id,q.ordinal,i.rowid item_row,l.depth FROM question q JOIN check_item i ON i.sid=q.sid AND i.item_id=q.item_id JOIN layers l ON l.did=i.did WHERE q.sid=?), picked AS (SELECT q.qid,q.prompt,q.item_id,q.ordinal,q.item_row,q.depth,(SELECT a.aid FROM answer a JOIN layers la ON la.did=a.did WHERE a.sid=? AND a.qid=q.qid ORDER BY la.depth DESC LIMIT 1) aid FROM questions q WHERE q.depth=(SELECT max(depth) FROM questions x WHERE x.qid=q.qid)) SELECT p.qid,p.prompt,a.confirmed_text,a.duration_ms,(SELECT e.eid FROM adoption x JOIN layers lx ON lx.did=x.did JOIN evaluation e ON e.sid=x.sid AND e.eid=x.eid WHERE x.sid=? AND x.aid=a.aid ORDER BY lx.depth LIMIT 1) eid,p.item_row,p.ordinal FROM picked p LEFT JOIN answer a ON a.sid=? AND a.aid=p.aid ORDER BY p.depth,p.item_row,p.ordinal",row[2],session,session,session,session,session);var rs=stmt.executeQuery()){while(rs.next()){var q=new LinkedHashMap<String,Object>();q.put("questionId",rs.getString(1));q.put("questionText",rs.getString(2));q.put("confirmedText",rs.getString(3));q.put("answerDurationMs",rs.getObject(4));if("FULL".equals(row[3]))q.put("feedback",rs.getString(5)==null?null:Map.of("summary","评价已完成","findings",List.of()));qs.add(q);}}
+        try (var stmt = prepare(db, """
+                WITH RECURSIVE layers(did) AS (
+                    SELECT ? UNION ALL SELECT p.did FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did
+                    JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id
+                )
+                SELECT q.qid,q.prompt,a.confirmed_text,a.duration_ms,a.aid,q.ordinal
+                FROM question q JOIN layers l ON l.did=q.did
+                JOIN check_item i ON i.sid=q.sid AND i.item_id=q.item_id
+                LEFT JOIN answer a ON a.sid=q.sid AND a.qid=q.qid AND a.did IN (SELECT did FROM layers)
+                WHERE q.sid=? ORDER BY i.rowid,q.ordinal
+                """, row[2],session,session); var rs=stmt.executeQuery()) {
+            while (rs.next()) {
+                var q = new LinkedHashMap<String,Object>();
+                q.put("questionId",rs.getString(1));
+                q.put("questionText",rs.getString(2));
+                q.put("confirmedText",rs.getString(3));
+                q.put("answerDurationMs",rs.getObject(4));
+                q.put("followUpIndex",rs.getInt(6));
+                if ("FULL".equals(row[3]) && rs.getString(5) != null) {
+                    var eid = adoptedEvaluation(db,session,(String)row[2],rs.getString(5));
+                    boolean pending = eid != null && !Boolean.TRUE.equals(row[1]) && "FOLLOW_UP".equals(progression(db,session,eid).decision());
+                    q.put("feedback",eid == null ? null : feedback(db,session,eid,pending));
+                }
+                qs.add(q);
+            }
+        }
         var result=new LinkedHashMap<String,Object>();result.put("sessionId",session);result.put("savepointId",savepoint);result.put("mode",row[0]);result.put("finished",row[1]);result.put("audience",row[3]);result.put("questions",qs);
         String summaryRef=query(db,"SELECT file_ref FROM summary_task WHERE sid=? AND save_id=?",r->r.getString(1),session,savepoint);
         int version=summaryVersion(summaryRef);
@@ -579,13 +753,102 @@ final class WorkspaceChecks implements Checks {
         return ImportFiles.sha(bytes).equals(match.group(2)) ? new String(bytes, StandardCharsets.UTF_8) : null;
     }
 
+    static String metrics(Connection db,String sid,String save) throws SQLException {
+        try (var stmt=prepare(db,"""
+                WITH RECURSIVE layers(did,depth) AS (
+                    SELECT did,0 FROM savepoint_record WHERE sid=? AND save_id=?
+                    UNION ALL
+                    SELECT sp.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did
+                    JOIN savepoint_record sp ON sp.sid=d.sid AND sp.save_id=d.base_save_id
+                ), items AS (
+                    SELECT i.* FROM check_item i JOIN layers USING(did) WHERE i.sid=?
+                ), questions AS (
+                    SELECT q.* FROM question q JOIN layers USING(did) WHERE q.sid=?
+                ), answers AS (
+                    SELECT a.*,json_extract(i.payload_json,'$.assistance') mode,
+                        (SELECT x.eid FROM adoption x JOIN layers lx USING(did)
+                         WHERE x.sid=a.sid AND x.aid=a.aid ORDER BY lx.depth LIMIT 1) chosen
+                    FROM answer a JOIN layers USING(did)
+                    LEFT JOIN interaction i ON i.sid=a.sid AND i.event_key='answer:'||a.aid WHERE a.sid=?
+                ), points AS (
+                    SELECT r.item_id,r.point_id,max(f.independent=1 AND f.judgement='COVERED') covered,
+                           max(f.judgement='UNCERTAIN') uncertain,count(f.eid) evidence
+                    FROM items JOIN rubric r USING(sid,item_id)
+                    LEFT JOIN finding f ON f.sid=r.sid AND f.item_id=r.item_id AND f.point_id=r.point_id
+                        AND f.eid IN (SELECT chosen FROM answers)
+                    GROUP BY r.item_id,r.point_id
+                )
+                SELECT (SELECT elapsed_ms FROM draft JOIN layers USING(did) WHERE sid=? AND depth=0),
+                    (SELECT count(*) FROM questions WHERE ordinal>0),
+                    (SELECT count(*) FROM answers WHERE mode='INDEPENDENT'),
+                    (SELECT count(*) FROM answers WHERE mode='ASSISTED'),
+                    (SELECT count(*) FROM answers WHERE mode IS NULL OR mode NOT IN ('INDEPENDENT','ASSISTED')),
+                    (SELECT count(*) FROM items WHERE (SELECT p.mastery FROM progress p JOIN layers USING(did)
+                        WHERE p.sid=items.sid AND p.item_id=items.item_id ORDER BY depth LIMIT 1)='PASSED'),
+                    (SELECT count(*) FROM items),sum(covered),count(*),sum(uncertain OR evidence=0)
+                FROM points
+                """,sid,save,sid,sid,sid,sid,sid); var rows=stmt.executeQuery()) {
+            rows.next();
+            String unknown="无法可靠计算";
+            String modes=rows.getInt(5)>0?unknown:rows.getInt(3)+" 次独立，"+rows.getInt(4)+" 次辅助";
+            String coverage=rows.getInt(9)==0 || rows.getInt(10)>0?unknown:rows.getInt(8)+"/"+rows.getInt(9);
+            String progress=rows.getInt(7)==0?unknown:rows.getInt(6)+"/"+rows.getInt(7);
+            return "## 本轮复盘\n\n- 本轮用时 "+(rows.getObject(1)==null?unknown:rows.getLong(1)+" 毫秒")
+                    +"\n- 追问 "+rows.getInt(2)+" 次\n- 作答方式 "+modes+"\n- 独立覆盖率 "+coverage
+                    +"\n- 清单进度 "+progress+"\n\n";
+        }
+    }
+
     private String generateSummary(String sid,String save,String audience) throws SQLException {
         var lines=new StringBuilder("# 检验总结\n\n");
-        try(var db=database.connect();var stmt=prepare(db,"WITH RECURSIVE layers(did,depth) AS (SELECT p.did,0 FROM savepoint_record p WHERE p.sid=? AND p.save_id=? UNION ALL SELECT parent.did,l.depth+1 FROM layers l JOIN draft child ON child.sid=? AND child.did=l.did JOIN savepoint_record sp ON sp.sid=child.sid AND sp.save_id=child.base_save_id JOIN draft parent ON parent.sid=sp.sid AND parent.did=sp.did), questions AS (SELECT q.qid,q.prompt,q.ordinal FROM question q WHERE q.sid=? AND q.did IN (SELECT did FROM layers)), picked AS (SELECT q.qid,q.prompt,q.ordinal,(SELECT a.aid FROM answer a JOIN layers l ON l.did=a.did WHERE a.sid=? AND a.qid=q.qid ORDER BY l.depth LIMIT 1) aid FROM questions q) SELECT p.prompt,a.confirmed_text,a.duration_ms FROM picked p LEFT JOIN answer a ON a.sid=? AND a.aid=p.aid ORDER BY p.ordinal",sid,save,sid,sid,sid,sid);var rows=stmt.executeQuery()){
+        try (var db = database.connect(); var stmt = prepare(db, """
+                WITH RECURSIVE layers(did,depth) AS (
+                    SELECT did,0 FROM savepoint_record WHERE sid=? AND save_id=?
+                    UNION ALL
+                    SELECT sp.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did
+                    JOIN savepoint_record sp ON sp.sid=d.sid AND sp.save_id=d.base_save_id
+                )
+                SELECT q.prompt,a.confirmed_text,a.duration_ms,
+                       (SELECT x.eid FROM adoption x JOIN layers lx ON lx.did=x.did
+                        WHERE x.sid=q.sid AND x.aid=a.aid ORDER BY lx.depth LIMIT 1),q.ordinal,
+                       (SELECT finished FROM savepoint_record WHERE sid=q.sid AND save_id=?)
+                FROM question q JOIN layers l ON l.did=q.did
+                JOIN check_item i ON i.sid=q.sid AND i.item_id=q.item_id
+                LEFT JOIN answer a ON a.sid=q.sid AND a.qid=q.qid AND a.did IN (SELECT did FROM layers)
+                WHERE q.sid=? ORDER BY i.rowid,q.ordinal
+                """,sid,save,sid,save,sid); var rows=stmt.executeQuery()){
+            if ("FULL".equals(audience)) lines.append(metrics(db,sid,save));
             int count=0;while(rows.next()){
-                count++;lines.append("## ").append(count).append("、").append(rows.getString(1)).append("\n\n");
+                if (rows.getInt(5) == 0) lines.append("## ").append(++count).append("、");
+                else lines.append("### 追问 ").append(rows.getInt(5)).append(" · ");
+                lines.append(rows.getString(1)).append("\n\n");
                 if(rows.getString(2)==null) lines.append("未作答。\n\n");
                 else { lines.append("**我的回答：** ").append(rows.getString(2)).append("\n\n"); lines.append("**用时：** ").append(rows.getLong(3)).append(" 毫秒。\n\n"); }
+                if ("FULL".equals(audience) && rows.getString(4) != null) {
+                    var help = query(db, """
+                            SELECT json_extract(i.payload_json,'$.assistance') FROM evaluation e
+                            JOIN interaction i ON i.sid=e.sid AND i.event_key='answer:' || e.aid
+                            WHERE e.sid=? AND e.eid=?
+                            """,r -> r.getString(1),sid,rows.getString(4));
+                    lines.append("**作答方式：** ").append("ASSISTED".equals(help) ? "辅助作答"
+                            : "UNRESOLVED".equals(help) ? "展示状态待核对" : "独立作答").append("\n\n");
+                    if (!rows.getBoolean(6) && "FOLLOW_UP".equals(progression(db,sid,rows.getString(4)).decision())) {
+                        lines.append("本题安排了追问，完成后可查看详细评价。\n\n");
+                        continue;
+                    }
+                    try (var details = prepare(db, "SELECT judgement,reason FROM finding WHERE sid=? AND eid=? ORDER BY rowid",
+                            sid, rows.getString(4)); var finding = details.executeQuery()) {
+                        while (finding.next()) {
+                            String label = switch (finding.getString(1)) {
+                                case "COVERED" -> "要点已覆盖";
+                                case "INCOMPLETE" -> "回答不完整";
+                                case "INCORRECT" -> "存在关键错误";
+                                default -> "无法可靠判断";
+                            };
+                            lines.append("**").append(label).append("**　").append(finding.getString(2)).append("\n\n");
+                        }
+                    }
+                }
             }
         }
         if ("PROGRESS".equals(audience)) lines.append("此总结仅记录进度，不包含评价结论。\n");
@@ -597,51 +860,230 @@ final class WorkspaceChecks implements Checks {
     private static Map<String,Object> restoreResult(Connection db,String session,String draft,String base,long cv,long cp)throws SQLException{var m=new LinkedHashMap<String,Object>();m.put("sessionId",session);m.put("draftId",draft);m.put("contentVersion",cv);m.put("checkpointVersion",cp);m.put("baseSavepointId",base);return m;}
     private static String baseFromReceipt(Connection db,String session,String draft)throws SQLException{return query(db,"SELECT base_save_id FROM draft WHERE sid=? AND did=?",r->r.getString(1),session,draft);}
     private static Map<String,Object> restoreReceiptValue(Connection db,String session,String draft,String base,long cv,long cp)throws SQLException{return restoreResult(db,session,draft,base,cv,cp);}
+    private static String adoptedEvaluation(Connection db, String session, String draft, String answer) throws SQLException {
+        return query(db, """
+                WITH RECURSIVE layers(did,depth) AS (
+                    SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l
+                    JOIN draft d ON d.sid=? AND d.did=l.did
+                    JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id
+                )
+                SELECT a.eid FROM adoption a JOIN layers l ON l.did=a.did
+                JOIN evaluation e ON e.sid=a.sid AND e.eid=a.eid AND e.aid=a.aid
+                LEFT JOIN attempt t ON t.sid=e.sid AND t.aid=e.aid AND t.tid=e.tid
+                WHERE a.sid=? AND a.aid=? AND (e.reviewed_eid IS NOT NULL OR t.state='COMPLETED') ORDER BY l.depth LIMIT 1
+                """,r -> r.getString(1),draft,session,session,answer);
+    }
+
+    private record Progression(String decision, int ordinal, String mainPrompt) {}
+
+    private static Progression progression(Connection db, String session, String eid) throws SQLException {
+        var plan = query(db, """
+                SELECT e.conclusion,q.ordinal,a.confirmed_text,m.prompt
+                FROM evaluation e JOIN answer a USING(sid,aid) JOIN question q USING(sid,qid)
+                JOIN question m ON m.sid=q.sid AND m.item_id=q.item_id AND m.ordinal=0
+                WHERE e.sid=? AND e.eid=?
+                """, r -> {
+            int ordinal = r.getInt(2);
+            String decision = switch (r.getString(1)) {
+                case "COMPLETE" -> "PASSED";
+                case "INCOMPLETE", "INCORRECT", "ASSISTED", "UNRESOLVED" -> ordinal < 2 && !FixtureCheck.declines(r.getString(3))
+                        ? "FOLLOW_UP" : "NEEDS_REVIEW";
+                case "UNCERTAIN" -> "UNCONFIRMED";
+                default -> throw stale();
+            };
+            return new Progression(decision, ordinal, r.getString(4));
+        },session,eid);
+        if (plan == null) throw stale();
+        return plan;
+    }
+
+    private static Map<String,Object> feedback(Connection db, String session, String eid, boolean pending) throws SQLException {
+        var findings = new java.util.ArrayList<Map<String,Object>>();
+        try (var stmt = prepare(db, """
+                SELECT f.judgement,r.requirement,f.reason,
+                       CASE WHEN json_valid(c.source_snapshot) THEN json_extract(c.source_snapshot,'$.quote') END,
+                       CASE WHEN e.quote=substr(a.confirmed_text,e.start_offset+1,e.end_offset-e.start_offset)
+                                 AND e.quote=f.answer_quote THEN e.quote END,
+                       coalesce(json_extract(i.payload_json,'$.assistance'),'INDEPENDENT')
+                FROM finding f JOIN rubric r USING(sid,item_id,point_id)
+                LEFT JOIN citation c ON c.sid=f.sid AND c.eid=f.eid AND c.point_id=f.point_id AND c.seq=0
+                LEFT JOIN answer_evidence e ON e.sid=f.sid AND e.eid=f.eid AND e.point_id=f.point_id
+                LEFT JOIN answer a ON a.sid=e.sid AND a.aid=e.aid AND a.qid=e.qid
+                LEFT JOIN interaction i ON i.sid=e.sid AND i.item_id=e.item_id AND i.seq=e.interaction_seq
+                WHERE f.sid=? AND f.eid=? ORDER BY r.rowid
+                """, session, eid); var rs = stmt.executeQuery()) {
+            while (rs.next()) {
+                var finding = new LinkedHashMap<String,Object>();
+                finding.put("status", rs.getString(1));
+                finding.put("assistance", rs.getString(6));
+                if (pending) {
+                    finding.put("detail", switch (rs.getString(1)) {
+                        case "COVERED" -> "回答正确。请在追问中不看提示，独立说明一次。";
+                        case "INCORRECT" -> "请重新判断地址空间的关系，再用自己的话说明。";
+                        default -> "还需要说明地址空间之间的关系。";
+                    });
+                    findings.add(finding);
+                    continue;
+                }
+                finding.put("title", rs.getString(2));
+                finding.put("detail", rs.getString(3));
+                if (rs.getString(4) != null) finding.put("sourceQuote", rs.getString(4));
+                if (rs.getString(5) != null) finding.put("answerQuote", rs.getString(5));
+                findings.add(finding);
+            }
+        }
+        return Map.of("summary", "逐要点评价已完成", "findings", findings);
+    }
+
     private static ObjectNode restorePosition(Connection db,String sid,String did,String base,ObjectNode current)throws SQLException{return current.deepCopy();}
     private static void copyBaseRows(Connection db,String sid,String source,String target,ObjectNode position)throws SQLException{}
 
-    private static void cleanupDraftRows(Connection db,String sid,String did,String base)throws SQLException{
-        var baseQuestions=new java.util.HashSet<String>();
-        try(var stmt=prepare(db,"WITH RECURSIVE layers(did) AS (SELECT ? UNION ALL SELECT p.did FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id) SELECT qid FROM question WHERE sid=? AND did IN (SELECT did FROM layers)",base,sid,sid);var rs=stmt.executeQuery()){while(rs.next())baseQuestions.add(rs.getString(1));}
-        var inheritedAttempts=new java.util.ArrayList<String>();try(var stmt=prepare(db,"SELECT tid FROM attempt WHERE sid=? AND did=?",sid,did);var rs=stmt.executeQuery()){while(rs.next())inheritedAttempts.add(rs.getString(1));}
-        for(String tid:inheritedAttempts){
-            execute(db,"UPDATE retry_receipt SET tid=NULL,digest=NULL WHERE sid=? AND did=? AND tid=?",sid,did,tid);
-            execute(db,"DELETE FROM citation WHERE sid=? AND eid IN (SELECT eid FROM evaluation WHERE sid=? AND did=? AND tid=?)",sid,sid,did,tid);
-            execute(db,"DELETE FROM finding WHERE sid=? AND eid IN (SELECT eid FROM evaluation WHERE sid=? AND did=? AND tid=?)",sid,sid,did,tid);
-            execute(db,"DELETE FROM adoption WHERE sid=? AND did=? AND aid IN (SELECT aid FROM evaluation WHERE sid=? AND did=? AND tid=?)",sid,did,sid,did,tid);
-            execute(db,"DELETE FROM evaluation WHERE sid=? AND did=? AND tid=?",sid,did,tid);
-            execute(db,"DELETE FROM attempt WHERE sid=? AND did=? AND tid=?",sid,did,tid);
-        }
-        var questions=new java.util.ArrayList<String>();try(var stmt=prepare(db,"SELECT qid FROM question WHERE sid=? AND did=?",sid,did);var rs=stmt.executeQuery()){while(rs.next())if(!baseQuestions.contains(rs.getString(1)))questions.add(rs.getString(1));}
-        for(String qid:questions){
-            var answers=new java.util.ArrayList<String>();try(var stmt=prepare(db,"SELECT aid FROM answer WHERE sid=? AND qid=?",sid,qid);var rs=stmt.executeQuery()){while(rs.next())answers.add(rs.getString(1));}
-            for(String aid:answers){
-                execute(db,"UPDATE retry_receipt SET tid=NULL,digest=NULL WHERE sid=? AND aid=? AND did=?",sid,aid,did);
-                execute(db,"UPDATE answer_receipt SET aid=NULL,initial_tid=NULL,digest=NULL WHERE sid=? AND aid=? AND did=?",sid,aid,did);
-                execute(db,"DELETE FROM adoption WHERE sid=? AND did=? AND aid=?",sid,did,aid);
-                execute(db,"DELETE FROM progress WHERE sid=? AND did=? AND item_id IN (SELECT item_id FROM question WHERE sid=? AND qid=?)",sid,did,sid,qid);
-                execute(db,"DELETE FROM advancement WHERE sid=? AND did=? AND qid=?",sid,did,qid);
-                execute(db,"DELETE FROM evaluation WHERE sid=? AND did=? AND aid=?",sid,did,aid);
-                execute(db,"DELETE FROM attempt WHERE sid=? AND did=? AND aid=?",sid,did,aid);
-                execute(db,"DELETE FROM answer WHERE sid=? AND aid=?",sid,aid);
-            }
-            execute(db,"DELETE FROM interaction WHERE sid=? AND did=? AND qid=?",sid,did,qid);
-            execute(db,"DELETE FROM question_source WHERE sid=? AND qid=?",sid,qid);
-            execute(db,"DELETE FROM question WHERE sid=? AND did=? AND qid=?",sid,did,qid);
-            execute(db,"DELETE FROM rubric WHERE sid=? AND item_id IN (SELECT item_id FROM check_item WHERE sid=? AND did=?) AND NOT EXISTS(SELECT 1 FROM question WHERE sid=? AND item_id=(SELECT item_id FROM check_item WHERE sid=? AND did=? LIMIT 1))",sid,sid,did,sid,sid,did);
-        }
-        execute(db,"DELETE FROM check_item WHERE sid=? AND did=? AND item_id NOT IN (SELECT item_id FROM question WHERE sid=? AND did=?)",sid,did,sid,did);
+    private static void cleanupDraftRows(Connection db,String sid,String did)throws SQLException{
+        // Only this draft owns the versions being removed. Earlier savepoints remain immutable.
+        execute(db,"UPDATE retry_receipt SET tid=NULL,digest=NULL WHERE sid=? AND did=?",sid,did);
+        execute(db,"UPDATE answer_receipt SET aid=NULL,initial_tid=NULL,digest=NULL WHERE sid=? AND did=?",sid,did);
+        for(var table:List.of("advancement","progress","adoption"))
+            execute(db,"DELETE FROM "+table+" WHERE sid=? AND did=?",sid,did);
+        for(var table:List.of("citation","finding"))
+            execute(db,"DELETE FROM "+table+" WHERE sid=? AND eid IN (SELECT eid FROM evaluation WHERE sid=? AND did=?)",sid,sid,did);
+        for(var table:List.of("evaluation","attempt","answer","interaction"))
+            execute(db,"DELETE FROM "+table+" WHERE sid=? AND did=?",sid,did);
+        execute(db,"DELETE FROM question_source WHERE sid=? AND qid IN (SELECT qid FROM question WHERE sid=? AND did=?)",sid,sid,did);
+        execute(db,"DELETE FROM question WHERE sid=? AND did=?",sid,did);
+        execute(db,"DELETE FROM rubric WHERE sid=? AND item_id IN (SELECT item_id FROM check_item WHERE sid=? AND did=?)",sid,sid,did);
+        execute(db,"DELETE FROM check_item WHERE sid=? AND did=?",sid,did);
     }
 
     private void evaluate(String sid,String did,String aid,String tid,String previous) {
         try {
             write((db,now)->{ execute(db,"UPDATE outbox SET state='CLAIMED',attempt_count=1,claim_version=1,worker_id='fixture',claimed_at=?,lease_until=? WHERE sid=? AND dedup_key=? AND state='PENDING'",now,now+60_000,sid,tid); execute(db,"UPDATE outbox SET state='RUNNING' WHERE sid=? AND dedup_key=? AND state='CLAIMED'",sid,tid); execute(db,"UPDATE attempt SET state='RUNNING' WHERE sid=? AND did=? AND aid=? AND tid=? AND state='QUEUED'",sid,did,aid,tid); return null; });
-            var pause=java.nio.file.Path.of(System.getenv("KNOWRIFT_DEV_WORKSPACE"),"evaluation-publication-pause");
+            var pause=workspace.resolve("evaluation-publication-pause");
             boolean paused=fixture && java.nio.file.Files.exists(pause,java.nio.file.LinkOption.NOFOLLOW_LINKS);
             while(paused && java.nio.file.Files.exists(pause,java.nio.file.LinkOption.NOFOLLOW_LINKS)) Thread.sleep(50);
-            try { publish(sid,did,aid,tid,previous); } finally { if(paused) java.nio.file.Files.writeString(java.nio.file.Path.of(System.getenv("KNOWRIFT_DEV_WORKSPACE"),"evaluation-publication-attempted"),"attempted"); }
+            try { publish(sid,did,aid,tid,previous); } finally { if(paused) java.nio.file.Files.writeString(workspace.resolve("evaluation-publication-attempted"),"attempted"); }
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         catch (Exception ignored) { failEvaluation(sid,did,aid,tid,"CANDIDATE_INVALID"); }
+    }
+
+    private String assess(Connection db,String sid,String did,String aid,String tid,String prior,String reason) throws SQLException {
+            var answer=query(db,"SELECT qid,confirmed_text FROM answer WHERE sid=? AND aid=?",r->new String[]{r.getString(1),r.getString(2)},sid,aid);
+            var task = query(db, "SELECT item_id,prompt FROM question WHERE sid=? AND qid=?",
+                    r -> new String[]{r.getString(1), r.getString(2)}, sid, answer[0]);
+            var question = task[0];
+            var rubrics=new java.util.ArrayList<String[]>();
+            try(var stmt=prepare(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id) SELECT r.point_id,r.requirement FROM rubric r JOIN check_item c ON c.sid=r.sid AND c.item_id=r.item_id JOIN layers l ON l.did=c.did WHERE r.sid=? AND c.item_id=? ORDER BY l.depth DESC",did,sid,sid,question);var rs=stmt.executeQuery()){while(rs.next())rubrics.add(new String[]{rs.getString(1),rs.getString(2)});}
+            if(rubrics.isEmpty()) { failInTransaction(db,sid,did,aid,tid,"MISSING_RUBRIC"); return null; }
+            boolean failOnce=tid!=null && fixture && "1".equals(System.getenv("KNOWRIFT_DEV_EVALUATION_FAULTS")) && query(db,"SELECT previous_tid FROM attempt WHERE sid=? AND tid=?",r->r.getString(1),sid,tid)==null
+                    && java.nio.file.Files.exists(workspace.resolve("evaluate-fail-once"),java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            if(failOnce){
+                try{java.nio.file.Files.deleteIfExists(workspace.resolve("evaluate-fail-once"));}
+                catch(IOException e){throw new IllegalStateException(e);}
+                failInTransaction(db,sid,did,aid,tid,"CANDIDATE_INVALID"); return null;
+            }
+            var source=query(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id) SELECT s.revision_id,s.fragment_id FROM question_source s JOIN layers l ON l.did=(SELECT did FROM question WHERE sid=s.sid AND qid=s.qid) WHERE s.sid=? AND s.qid=? ORDER BY l.depth LIMIT 1",r->new String[]{r.getString(1),r.getString(2)},did,sid,sid,answer[0]);
+            if(source==null || source[0]==null || source[1]==null){failInTransaction(db,sid,did,aid,tid,"SOURCE_UNAVAILABLE");return null;}
+            var seq=query(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id) SELECT i.seq FROM interaction i JOIN layers l ON l.did=i.did WHERE i.sid=? AND i.item_id=? AND i.qid=? AND i.kind='ANSWER' AND json_extract(i.payload_json,'$.answerId')=? ORDER BY l.depth DESC,i.seq DESC LIMIT 1",r->r.getLong(1),did,sid,sid,question,answer[0],aid);
+            if(seq==null){failInTransaction(db,sid,did,aid,tid,"ANSWER_SOURCE_UNAVAILABLE");return null;}
+            String assistance = query(db, """
+                    SELECT coalesce(json_extract(payload_json,'$.assistance'),'INDEPENDENT')
+                    FROM interaction WHERE sid=? AND item_id=? AND seq=? AND kind='ANSWER'
+                    """, r -> r.getString(1),sid,question,seq);
+            int independent = "INDEPENDENT".equals(assistance) ? 1 : 0;
+            String markdown;
+            try (var stmt = prepare(db, """
+                    SELECT t.byte_count,t.source_hash FROM session s
+                    JOIN material_import_task t USING(project_id)
+                    JOIN material_fragment f USING(project_id,revision_id)
+                    JOIN material_revision r USING(project_id,revision_id)
+                    WHERE s.sid=? AND t.revision_id=? AND f.fragment_id=? AND t.state='SUCCEEDED'
+                      AND r.source_version=t.source_hash AND r.state='READY' AND r.fragment_count=1
+                    """, sid, source[0], source[1]); var rs = stmt.executeQuery()) {
+                if (!rs.next()) throw new IOException("Missing source revision");
+                markdown = ImportFiles.decode(files.readManaged(source[0], rs.getInt(1), rs.getString(2)));
+            } catch (IOException missing) {
+                failInTransaction(db, sid, did, aid, tid, "SOURCE_UNAVAILABLE");
+                return null;
+            }
+            var candidates=new java.util.ArrayList<Map<String,Object>>();
+            for(var rubric:rubrics){
+                try {
+                    var verified = localCheck.evaluate(markdown, task[1], rubric[1], answer[1]);
+                    var evidence = verified.answer();
+                    String judgement = switch (verified.status()) {
+                        case "SUPPORTED" -> "COVERED";
+                        case "INCOMPLETE", "INCORRECT", "UNCERTAIN" -> verified.status();
+                        default -> throw new IllegalArgumentException("Unknown judgement");
+                    };
+                    candidates.add(Map.of("point", rubric[0], "quote", evidence.quote(),
+                            "judgement", judgement,
+                            "detail", verified.detail(),
+                            "sourceQuote", verified.source().quote(),
+                            "start", evidence.start(), "end", evidence.end()));
+                } catch (IllegalArgumentException invalid) {
+                    failInTransaction(db, sid, did, aid, tid, "CANDIDATE_INVALID");
+                    return null;
+                }
+            }
+            var eid=id();
+            if(tid!=null) execute(db,"UPDATE attempt SET state='COMPLETED',retryable=0,reason=NULL WHERE sid=? AND did=? AND aid=? AND tid=? AND state='RUNNING'",sid,did,aid,tid);
+            var judgements = candidates.stream().map(c -> c.get("judgement")).toList();
+            String conclusion = judgements.contains("INCORRECT") ? "INCORRECT"
+                    : judgements.contains("UNCERTAIN") ? "UNCERTAIN"
+                    : judgements.contains("INCOMPLETE") ? "INCOMPLETE"
+                    : independent == 1 ? "COMPLETE" : assistance;
+            execute(db,"INSERT INTO evaluation(sid,eid,aid,did,tid,reviewed_eid,review_reason,conclusion,gap_reason) VALUES(?,?,?,?,?,?,?,?,?)",
+                    sid,eid,aid,did,tid,prior,reason,conclusion,"UNCERTAIN".equals(conclusion) ? "LOCAL_RULE_UNMATCHED" : null);
+            for(var candidate:candidates){
+                String point=(String)candidate.get("point"), quote=(String)candidate.get("quote"); int start=(int)candidate.get("start"), end=(int)candidate.get("end");
+                execute(db,"INSERT INTO finding(sid,eid,point_id,item_id,judgement,answer_quote,independent,reason) VALUES(?,?,?,?,?,?,?,?)",
+                        sid,eid,point,question,candidate.get("judgement"),quote,independent,candidate.get("detail"));
+                int startCp=answer[1].codePointCount(0,start), endCp=answer[1].codePointCount(0,end);
+                execute(db,"INSERT INTO answer_evidence(sid,eid,point_id,item_id,aid,qid,interaction_seq,start_offset,end_offset,quote,independent,verification_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",sid,eid,point,question,aid,answer[0],seq,startCp,endCp,quote,independent,"合成夹具逐字符核对回答原文");
+                execute(db,"INSERT INTO citation(sid,eid,point_id,seq,source_snapshot) VALUES(?,?,?,?,?)",
+                        sid,eid,point,0,JSON.writeValueAsString(Map.of("revisionId",source[0],
+                                "fragmentId",source[1],"quote",candidate.get("sourceQuote"))));
+            }
+            execute(db,"INSERT INTO adoption VALUES(?,?,?,?) ON CONFLICT(sid,did,aid) DO UPDATE SET eid=excluded.eid",sid,did,aid,eid);
+            return eid;
+    }
+
+    @Override
+    public Result review(String project,String sid,String did,long cv,String aid,String prior,String reason,String key) {
+        if(!fixture || reason.isBlank() || reason.length()>300) throw reject(400,"INVALID_REQUEST","EDIT");
+        return write((db,now)->{
+            authorize(db,project,sid);
+            var hash=digest(project,sid,did,cv,aid,prior,reason);
+            var owner=project+"/"+sid+"/"+did;
+            var replay=receipt(db,"check.review",owner,key,hash);
+            if(replay!=null) return new Result(200,replay);
+            var row=active(db,project,sid);
+            if(!did.equals(row.draft) || cv!=row.cv || !prior.equals(adoptedEvaluation(db,sid,did,aid))) throw stale();
+            var eid=assess(db,sid,did,aid,null,prior,reason);
+            if(eid==null) throw reject(409,"REVIEW_FAILED","REFRESH_STATE");
+            var item=query(db,"SELECT item_id FROM advancement WHERE sid=? AND aid=?",r->r.getString(1),sid,aid);
+            if(item!=null) {
+                var decision=progression(db,sid,eid).decision();
+                execute(db,"""
+                    WITH RECURSIVE layers(did,depth) AS (
+                        SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did
+                        JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id
+                    )
+                    INSERT INTO progress(sid,did,item_id,mastery,followups,elapsed_ms)
+                    SELECT p.sid,?,p.item_id,?,p.followups,p.elapsed_ms FROM progress p JOIN layers USING(did)
+                    WHERE p.sid=? AND p.item_id=? AND ?=(SELECT a.aid FROM advancement a JOIN question q USING(sid,qid)
+                        WHERE a.sid=p.sid AND a.item_id=p.item_id AND a.did IN (SELECT did FROM layers)
+                        ORDER BY q.ordinal DESC LIMIT 1)
+                    ORDER BY depth LIMIT 1
+                    ON CONFLICT(sid,did,item_id) DO UPDATE SET mastery=excluded.mastery
+                    """,did,sid,did,"FOLLOW_UP".equals(decision)?"IN_PROGRESS":decision,sid,item,aid);
+            }
+            if(aid.equals(row.position.path("answerId").asString(""))) row.position.put("adoptedEvaluationId",eid);
+            execute(db,"UPDATE draft SET cv=cv+1,cp=cp+1,position_json=? WHERE sid=? AND did=? AND state='ACTIVE'",
+                    JSON.writeValueAsString(row.position),sid,did);
+            var data=Map.of("answerId",aid,"previousEvaluationId",prior,"adoptedEvaluationId",eid,"contentVersion",cv+1);
+            saveReceipt(db,"check.review",owner,key,hash,data);
+            return new Result(201,data);
+        });
     }
 
     private void publish(String sid,String did,String aid,String tid,String previous) {
@@ -653,42 +1095,8 @@ final class WorkspaceChecks implements Checks {
                 execute(db,"UPDATE outbox SET state='FAILED',last_error_code='DEADLINE_EXCEEDED',worker_id=NULL,claimed_at=NULL,lease_until=NULL,finished_at=? WHERE sid=? AND dedup_key=? AND state='RUNNING'",now,sid,tid);
                 return null;
             }
-            var answer=query(db,"SELECT qid,confirmed_text FROM answer WHERE sid=? AND aid=?",r->new String[]{r.getString(1),r.getString(2)},sid,aid);
-            var question=query(db,"SELECT item_id FROM question WHERE sid=? AND qid=?",r->r.getString(1),sid,answer[0]);
-            var adoptionDraft=query(db,"SELECT did FROM adoption WHERE sid=? AND aid=? AND eid=?",r->r.getString(1),sid,aid,query(db,"SELECT eid FROM adoption WHERE sid=? AND aid=? ORDER BY rowid DESC LIMIT 1",r->r.getString(1),sid,aid));
-            var rubrics=new java.util.ArrayList<String[]>();
-            try(var stmt=prepare(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id) SELECT r.point_id,r.requirement FROM rubric r JOIN check_item c ON c.sid=r.sid AND c.item_id=r.item_id JOIN layers l ON l.did=c.did WHERE r.sid=? AND c.item_id=? ORDER BY l.depth DESC",adoptionDraft==null?did:adoptionDraft,sid,sid,question);var rs=stmt.executeQuery()){while(rs.next())rubrics.add(new String[]{rs.getString(1),rs.getString(2)});}
-            if(rubrics.isEmpty()) { failInTransaction(db,sid,did,aid,tid,"MISSING_RUBRIC"); return null; }
-            boolean failOnce=fixture && "1".equals(System.getenv("KNOWRIFT_DEV_EVALUATION_FAULTS")) && previous==null
-                    && java.nio.file.Files.exists(java.nio.file.Path.of(System.getenv("KNOWRIFT_DEV_WORKSPACE"),"evaluate-fail-once"),java.nio.file.LinkOption.NOFOLLOW_LINKS);
-            if(failOnce){
-                try{java.nio.file.Files.deleteIfExists(java.nio.file.Path.of(System.getenv("KNOWRIFT_DEV_WORKSPACE"),"evaluate-fail-once"));}
-                catch(IOException e){throw new IllegalStateException(e);}
-                failInTransaction(db,sid,did,aid,tid,"CANDIDATE_INVALID"); return null;
-            }
-            var source=query(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id) SELECT s.revision_id,s.fragment_id FROM question_source s JOIN layers l ON l.did=(SELECT did FROM question WHERE sid=s.sid AND qid=s.qid) WHERE s.sid=? AND s.qid=? ORDER BY l.depth LIMIT 1",r->new String[]{r.getString(1),r.getString(2)},did,sid,sid,answer[0]);
-            if(source==null || source[0]==null || source[1]==null){failInTransaction(db,sid,did,aid,tid,"SOURCE_UNAVAILABLE");return null;}
-            var seq=query(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id) SELECT i.seq FROM interaction i JOIN layers l ON l.did=i.did WHERE i.sid=? AND i.item_id=? AND i.qid=? AND i.kind='ANSWER' AND json_extract(i.payload_json,'$.answerId')=? ORDER BY l.depth DESC,i.seq DESC LIMIT 1",r->r.getLong(1),did,sid,sid,question,answer[0],aid);
-            if(seq==null){failInTransaction(db,sid,did,aid,tid,"ANSWER_SOURCE_UNAVAILABLE");return null;}
-            var candidates=new java.util.ArrayList<Map<String,Object>>();
-            for(var rubric:rubrics){
-                String quote=rubric[1]; int start=answer[1].indexOf(quote);
-                if(start<0){failInTransaction(db,sid,did,aid,tid,"CANDIDATE_INVALID");return null;}
-                int end=start+quote.length();
-                if(end>answer[1].length() || !answer[1].substring(start,end).equals(quote)){failInTransaction(db,sid,did,aid,tid,"CANDIDATE_INVALID");return null;}
-                candidates.add(Map.of("point",rubric[0],"quote",quote,"start",start,"end",end));
-            }
-            var eid=id();
-            execute(db,"UPDATE attempt SET state='COMPLETED',retryable=0,reason=NULL WHERE sid=? AND did=? AND aid=? AND tid=? AND state='RUNNING'",sid,did,aid,tid);
-            execute(db,"INSERT INTO evaluation(sid,eid,aid,did,tid,reviewed_eid,review_reason,conclusion,gap_reason) VALUES(?,?,?,?,?,NULL,NULL,?,NULL)",sid,eid,aid,did,tid,"COMPLETE");
-            for(var candidate:candidates){
-                String point=(String)candidate.get("point"), quote=(String)candidate.get("quote"); int start=(int)candidate.get("start"), end=(int)candidate.get("end");
-                execute(db,"INSERT INTO finding(sid,eid,point_id,item_id,judgement,answer_quote,independent,reason) VALUES(?,?,?,?,?,?,1,?)",sid,eid,point,question,"COVERED",quote,"回答原文逐字符匹配被冻结要点");
-                int startCp=answer[1].codePointCount(0,start), endCp=answer[1].codePointCount(0,end);
-                execute(db,"INSERT INTO answer_evidence(sid,eid,point_id,item_id,aid,qid,interaction_seq,start_offset,end_offset,quote,independent,verification_reason) VALUES(?,?,?,?,?,?,?,?,?,?,1,?)",sid,eid,point,question,aid,answer[0],seq,startCp,endCp,quote,"合成夹具逐字符核对回答原文");
-                execute(db,"INSERT INTO citation(sid,eid,point_id,seq,source_snapshot) VALUES(?,?,?,?,?)",sid,eid,point,0,JSON.writeValueAsString(Map.of("revisionId",source[0],"fragmentId",source[1])));
-            }
-            execute(db,"INSERT INTO adoption VALUES(?,?,?,?)",sid,did,aid,eid);
+            var eid=assess(db,sid,did,aid,tid,null,null);
+            if(eid==null) return null;
             execute(db,"UPDATE outbox SET state='SUCCEEDED',worker_id=NULL,claimed_at=NULL,lease_until=NULL,finished_at=? WHERE sid=? AND dedup_key=? AND state='RUNNING'",now,sid,tid);
             execute(db,"UPDATE draft SET cv=cv+1,cp=cp+1,position_json=json_set(position_json,'$.adoptedEvaluationId',?) WHERE sid=? AND did=? AND state='ACTIVE' AND json_extract(position_json,'$.answerId')=?",eid,sid,did,aid);
             return null;
@@ -762,8 +1170,16 @@ final class WorkspaceChecks implements Checks {
                 var item = query(db, "SELECT item_id FROM question WHERE sid=? AND qid=?", r -> r.getString(1), row.session, id.question());
                 long interactionSeq = query(db, "SELECT coalesce(max(seq),0)+1 FROM interaction WHERE sid=? AND item_id=?",
                         r -> r.getLong(1), row.session, item);
+                var hint = row.position.path("hint");
+                String assistance = switch (hint.path("state").stringValue("")) {
+                    case "SHOWN" -> "ASSISTED";
+                    case "UNRESOLVED" -> "UNRESOLVED";
+                    default -> "INDEPENDENT";
+                };
+                var event = JSON.createObjectNode().put("answerId",answer).put("assistance",assistance);
+                if (hint.has("hintId")) event.put("hintId",text(hint,"hintId"));
                 execute(db, "INSERT INTO interaction VALUES(?,?,?,?,?,?,'ANSWER',?,?)", row.session, item, interactionSeq,
-                        id.question(), row.draft, "answer:" + answer, now, JSON.writeValueAsString(Map.of("answerId", answer)));
+                        id.question(), row.draft, "answer:" + answer, now, event.toString());
                 if (!expired) execute(db, """
                         INSERT INTO outbox(sid,event_id,did,kind,dedup_key,body_ref,created_at,max_attempts)
                         VALUES(?,?,?,'EVALUATE',?,?,?,1)
@@ -918,7 +1334,7 @@ final class WorkspaceChecks implements Checks {
         return Map.of("idempotencyKey", key, "presentationId", presentation, "event", event, "checkpointVersion", cp);
     }
 
-    private static JsonNode receipt(Connection db, String operation, String owner, String key, String hash) throws SQLException {
+    static JsonNode receipt(Connection db, String operation, String owner, String key, String hash) throws SQLException {
         return query(db, "SELECT request_hash,response_json FROM material_command_receipt WHERE operation=? AND project_key=? AND operation_key=?",
                 r -> {
                     if (!hash.equals(r.getString(1))) throw conflict();
@@ -926,7 +1342,7 @@ final class WorkspaceChecks implements Checks {
                 }, operation, owner, key);
     }
 
-    private static void saveReceipt(Connection db, String operation, String owner, String key, String hash, Object response) throws SQLException {
+    static void saveReceipt(Connection db, String operation, String owner, String key, String hash, Object response) throws SQLException {
         execute(db, "INSERT INTO material_command_receipt VALUES(?,?,?,?,?)",
                 operation, owner, key, hash, JSON.writeValueAsString(response));
     }

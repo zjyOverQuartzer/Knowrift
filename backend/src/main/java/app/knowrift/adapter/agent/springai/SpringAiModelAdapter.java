@@ -16,6 +16,16 @@ public final class SpringAiModelAdapter implements ModelPort {
         this.model = Objects.requireNonNull(model);
     }
 
+    public static ModelPort forCompletion(ModelPort receiver) {
+        Objects.requireNonNull(receiver);
+        return new SpringAiModelAdapter(prompt -> new ChatResponse(List.of(
+                new Generation(new AssistantMessage(receiver.complete(prompt.getContents()))))));
+    }
+
+    public static ModelPort forLocalFixture(ModelPort receiver) {
+        return forCompletion(receiver);
+    }
+
     public static ModelPort forSelfCheck() {
         return new SpringAiModelAdapter(prompt -> {
             if (!"ping".equals(prompt.getContents())) {
@@ -31,7 +41,10 @@ public final class SpringAiModelAdapter implements ModelPort {
             throw new IllegalArgumentException("Missing prompt");
         }
         ChatResponse response = model.call(new Prompt(prompt));
-        Generation result = response == null ? null : response.getResult();
+        if (response == null || response.getResults() == null || response.getResults().size() != 1) {
+            throw new IllegalStateException("Expected one model response");
+        }
+        Generation result = response.getResult();
         String text = result == null || result.getOutput() == null ? null : result.getOutput().getText();
         if (text == null || text.isBlank()) {
             throw new IllegalStateException("Empty model response");
