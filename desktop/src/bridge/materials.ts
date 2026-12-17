@@ -1,7 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
 
 export type Project = { projectId: string; name: string }
+export type GraphEdit = { action: 'NODE' | 'VALID' | 'REVOKED'; src: string; dst: string; importance: number; reason: string }
 export type Scope = {
+  graph?: {
+    nodes: { id: string; label: string; importance: number; fragment: string }[]
+    edges: { src: string; dst: string; status: string; reason: string }[]
+    cycles: string[]
+  }
   scopeVersion: number
   ready: string[]
   pending: string[]
@@ -24,6 +30,8 @@ export type Original = {
   nextPage: string | null
   fragments: { fragmentId: string; headingPath: string[]; lineStart: number; lineEnd: number; body: string }[]
 }
+export type SearchResult = { revisionId: string; displayName: string; fragmentId: string; lineStart: number; lineEnd: number; snippet: string; score: number; engine: string }
+export type MaterialSearch = { scopeVersion: number; mode: string; engine: string; results: SearchResult[]; gaps: string[] }
 
 export const createProject = (name: string, idempotencyKey: string) =>
   invoke<Project>('create_project', { name, idempotencyKey })
@@ -32,19 +40,23 @@ export const projectMaterials = (projectId: string) =>
   invoke<ProjectMaterials>('project_materials', { projectId })
 
 export const pickMaterial = (projectId: string) =>
-  invoke<{ taskId: string; revisionId: string } | null>('pick_material', { projectId })
+  invoke<{ tasks: { taskId: string; revisionId: string }[]; failed: string[] } | null>('pick_material', { projectId })
 
 export const readImportTask = (projectId: string, taskId: string) =>
   invoke<{ state: Material['state']; reason?: string }>('read_import_task', { projectId, taskId })
 
-export const selectScope = (projectId: string, expectedScopeVersion: number, materialRevisionIds: string[], idempotencyKey: string) =>
-  invoke<Scope>('select_material_scope', { projectId, expectedScopeVersion, materialRevisionIds, idempotencyKey })
+export const selectScope = (projectId: string, expectedScopeVersion: number, materialRevisionIds: string[], idempotencyKey: string, graphEdit?: GraphEdit) =>
+  invoke<Scope>('select_material_scope', { projectId, expectedScopeVersion, materialRevisionIds, idempotencyKey, graphEdit })
 
-export const readOriginal = (projectId: string, revisionId: string, scopeVersion: number, page?: string) =>
-  invoke<Original>('read_material_original', { projectId, revisionId, scopeVersion, page })
+export const readOriginal = (projectId: string, revisionId: string, scopeVersion: number, page?: string, fragmentId?: string) =>
+  invoke<Original>('read_material_original', { projectId, revisionId, scopeVersion, page, fragmentId })
+
+export const searchMaterials = (projectId: string, scopeVersion: number, query: string) =>
+  invoke<MaterialSearch>('search_materials', { projectId, scopeVersion, query })
 
 export function materialMessage(error: unknown): string {
   const value = String(error)
+  if (value.startsWith('MISSING_PAGES:')) return '缺失或未识别的页码 ' + value.slice(14)
   if (value.startsWith('IMAGE_REFERENCES_UNPROCESSED:')) {
     return '图片引用尚未处理，所在行 ' + value.slice(value.indexOf('[') + 1, -1)
   }
@@ -56,7 +68,8 @@ export function materialMessage(error: unknown): string {
     RESOURCE_NOT_FOUND: '当前项目或范围内没有该资料，请刷新项目。',
     INVALID_FILE_SIZE: '请选择非空且不超过 10,000,000 字节的文件。',
     SOURCE_COPY_MISMATCH: '文件在读取期间发生变化，请重新选择。',
-    UNSUPPORTED_FILE_TYPE: '请选择 Markdown（.md 或 .markdown）文件。',
+    UNSUPPORTED_FILE_TYPE: '请选择 Markdown、PDF、DOC 或 DOCX。',
+    MINERU_UNAVAILABLE: '本地 MinerU 解析失败，请检查组件和文件后重试。',
     INVALID_UTF8_MARKDOWN: '无法读取文件，请另存为 UTF-8 后导入。',
     EMPTY_OR_INVALID_MARKDOWN: '文件没有可使用的 Markdown 正文。',
     MANAGED_COPY_MISMATCH: '受管副本核验失败，请重新导入。',

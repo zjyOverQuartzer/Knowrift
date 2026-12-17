@@ -10,15 +10,18 @@
     "allow-read-import-task",
     "allow-select-material-scope",
     "allow-read-material-original",
+        "allow-search-materials",
     "allow-start-check",
     "allow-read-check",
     "allow-present-check",
     "allow-edit-check",
+    "allow-check-hint",
     "allow-follow-check",
     "allow-check-items",
     "allow-check-clock",
     "allow-retry-evaluation",
     "allow-progress-check",
+    "allow-review-check",
     "allow-retry-receipt", "allow-list-session-history", "allow-read-session-savepoint", "allow-update-session-summary",
     "allow-close-session-draft", "allow-restore-session-draft", "allow-continue-session",
     "allow-read-session-operation-receipt",
@@ -26,6 +29,6 @@
     "allow-answer-receipt",
     "allow-pending-answer",
     "allow-pause-check-clock",
-    "allow-read-model-settings", "allow-save-model-settings", "allow-enable-model-probe", "allow-test-model-connection", "allow-read-model-probe-receipt"
+    "allow-live-practice", "allow-read-model-settings", "allow-save-model-settings", "allow-enable-model-probe", "allow-test-model-connection", "allow-read-model-probe-receipt"
   ]
 }

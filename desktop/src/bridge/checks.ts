@@ -1,5 +1,16 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 
+export const assistanceLabel = (value?: string) => value === 'ASSISTED' ? '辅助作答' : value === 'INDEPENDENT' ? '独立作答' : value === 'UNRESOLVED' ? '展示状态待核对' : ''
+
+export function findingLabel(status?: string) {
+  switch (status) {
+    case 'COVERED': return '要点已覆盖'
+    case 'INCOMPLETE': return '回答不完整'
+    case 'INCORRECT': return '存在关键错误'
+    default: return '无法可靠判断'
+  }
+}
+
 export interface CheckPair {
   snapshot: {
     coreInstanceId: string
@@ -26,11 +37,15 @@ export interface CheckPair {
     visibleSnapshotVersion: number
     allowedActions: string[]
     questionText: string
+    reviews?: { answer: string; evaluation: string; prompt: string; conclusion: string }[]
+    followUpIndex?: number
+    willFollowUp?: boolean
+    hint?: { hintId: string; state: 'SHOWN' | 'UNRESOLVED'; text?: string }
     input: { segmentId: string; inputVersion: number; kind: string; text?: string }
     answerId?: string | null
     questionId?: string
     currentAttempt?: { attemptId: string; answerId?: string; state: string; retryable?: boolean; reason?: string }
-    feedback?: { summary?: string; findings?: Array<{ status?: string; title?: string; detail?: string }> }
+    feedback?: { summary?: string; findings?: Array<{ status?: string; title?: string; detail?: string; assistance?: string }> }
   }
 }
 
@@ -86,6 +101,14 @@ export const readRetryReceipt = async (pair: CheckPair, project: string, key: st
   return { ...value.receipt, currentAttempt: value.currentAttempt } as RetryResult
 }
 
+export function reviewCheck(pair: CheckPair, project: string, answer: string, prior: string, reason: string) {
+  const { session } = pair.snapshot
+  return invoke('review_check', {
+    instance: pair.snapshot.coreInstanceId, project, session: session.sessionId, draft: session.draftId,
+    contentVersion: session.contentVersion, answer, prior, reason, key: crypto.randomUUID(),
+  })
+}
+
 export const progressCheck = (pair: CheckPair, project: string, key: string) => {
   const { session } = pair.snapshot
   const answer = pair.visible.answerId ?? session.answerId
@@ -111,6 +134,8 @@ export function target(pair: CheckPair, projectId: string) {
 export const startCheck = (project: string, scopeRef: string, key: string) =>
   invoke<{ sessionId: string }>('start_check', { project, scopeRef, key })
 export const readCheck = (project: string, session: string) => invoke<CheckPair>('read_check', { project, session })
+export const checkHint = (pair: CheckPair, project: string, key: string, hintId: string | null, state: 'REQUEST' | 'UNRESOLVED' | 'SHOWN') =>
+  invoke<{ hintId: string; text: string; contentVersion: number; checkpointVersion: number }>('check_hint', { ...target(pair, project), key, hintId, state })
 export const pauseCheck = () => invoke('pause_check_clock').catch(() => undefined)
 export const checkItems = (project: string, session: string, instance: string) =>
   invoke<{ items: string[] }>('check_items', { project, session, instance })

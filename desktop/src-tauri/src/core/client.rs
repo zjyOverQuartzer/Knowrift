@@ -104,7 +104,7 @@ impl CoreClient {
         } else {
             self.http.get(url).header("X-Request-Id", &request)
         }
-        .timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(if segments.last() == Some(&"search") { 300 } else { 8 }))
         .bearer_auth(&self.token)
         .header("X-Core-Instance-Id", &self.instance)
         .send()

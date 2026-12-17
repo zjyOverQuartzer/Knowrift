@@ -17,6 +17,26 @@ function Test-KnowriftAnswer ([string]$Value) {
 $selected = @(Get-KnowriftReadyMaterials)[0]
 $selected.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
 Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存资料范围' } 'save scope')
+if ($VerifyHybrid) {
+    $result.hybrid = 'NOT_RUN'
+    try {
+        $queryField = Wait-KnowriftUi {
+            Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+                $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and $_.Current.Name -like '*检索词*'
+            } | Select-Object -First 1
+        } 'search field'
+        $queryField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('地址空间')
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '搜索' } 'search submit')
+        $null = Wait-KnowriftUi { Find-KnowriftText '结果绑定范围版本' } 'search response' 310
+        $result.hybrid = if (Find-KnowriftText 'BM25 + BGE-M3') { 'HYBRID' } else { 'KEYWORD_ONLY' }
+        Save-KnowriftScreen '00-search.png'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '回看原文位置' } 'search result')
+        $null = Wait-KnowriftUi { Find-KnowriftText '原文 · 同名资料.md' } 'original locator'
+        $result.searchLocator = 'shown'
+    } catch {
+        $result.searchError = $_.ToString()
+    }
+}
 Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '开始日常检验' } 'start check')
 $field = Wait-KnowriftUi { Find-KnowriftAnswer } 'visible question and editor'
 $null = Wait-KnowriftUi { Find-KnowriftText '线程共享边界' } 'two-item checklist'

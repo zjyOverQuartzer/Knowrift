@@ -2,16 +2,19 @@
 import { onMounted, onUnmounted, ref, computed } from 'vue'
 import { startCheck } from './bridge/checks'
 import {
-  materialMessage, pickMaterial, projectMaterials, readImportTask, readOriginal, selectScope,
-  type Original, type Project, type ProjectMaterials,
+  materialMessage, pickMaterial, projectMaterials, readImportTask, readOriginal, searchMaterials as searchMaterialsApi, selectScope,
+  type GraphEdit, type MaterialSearch, type Original, type Project, type ProjectMaterials,
 } from './bridge/materials'
 
 const props = defineProps<{ project: Project }>()
-const emit = defineEmits<{ check: [session: string] }>()
+const emit = defineEmits<{ check: [session: string]; live: [scopeRef: string] }>()
+const mode = ref<'local' | 'online'>('local')
 let start: { scopeRef: string; key: string } | undefined
 const view = ref<ProjectMaterials>()
 const draft = ref<string[]>([])
 const original = ref<Original>()
+const searchText = ref('')
+const searchResult = ref<MaterialSearch>()
 const pages = ref<(string | undefined)[]>([undefined])
 const pageNumber = computed(() => pages.value.length)
 const busy = ref(false)
@@ -32,6 +35,7 @@ async function load() {
   if (view.value?.scope.scopeVersion !== current.scope.scopeVersion) {
     draft.value = [...current.scope.ready]
     original.value = undefined
+    searchResult.value = undefined
     selection = undefined
   }
   view.value = current
@@ -57,21 +61,38 @@ function importMarkdown() {
   return act(async () => {
     const picked = await pickMaterial(props.project.projectId)
     if (!picked || !active) return
-    message.value = '文件已登记，正在核对受管副本与正文。'
-    for (let attempt = 0; active && attempt < 30; attempt++) {
-      const task = await readImportTask(props.project.projectId, picked.taskId)
-      if (!active) return
-      if (task.state !== 'QUEUED') {
-        message.value = stateLabels[task.state]
-        await load()
-        return
-      }
-      await new Promise(resolve => setTimeout(resolve, 250))
+    let waiting = picked.tasks
+    const skipped = picked.failed.length ? '未导入 ' + picked.failed.join('、') : ''
+    message.value = '已登记 ' + waiting.length + ' 份资料。' + skipped
+    await load()
+    for (let attempt = 0; active && waiting.length && attempt < 300; attempt++) {
+      const previous = waiting.length
+      const states = await Promise.all(waiting.map(t => readImportTask(props.project.projectId, t.taskId)))
+      waiting = waiting.filter((_, i) => states[i]?.state === 'QUEUED')
+      if (active && waiting.length !== previous) await load()
+      if (waiting.length) await new Promise(resolve => setTimeout(resolve, 1000))
     }
+    message.value = (waiting.length ? '后台仍在解析，请稍后刷新。' : '导入处理结束，请查看各文件状态。') + skipped
     if (active) await load()
   })
 }
 
+const graph = computed(() => view.value?.scope.graph)
+const nodes = computed(() => view.value?.scope.ready.flatMap(id => graph.value?.nodes.filter(n => n.id === id) ?? []) ?? [])
+const label = (id: string) => nodes.value.find(n => n.id === id)?.label
+const fromNode = ref('')
+const toNode = ref('')
+const reason = ref('')
+function reviseGraph(change: GraphEdit) {
+  const scope = view.value?.scope
+  if (!scope || changed.value || !change.reason.trim()) return
+  return act(async () => {
+    await selectScope(props.project.projectId, scope.scopeVersion, scope.ready, crypto.randomUUID(), change)
+    await load()
+    reason.value = fromNode.value = toNode.value = ''
+    message.value = '已保存新范围，历史练习仍使用原版本。'
+  })
+}
 function saveSelection() {
   const current = view.value
   if (!current || !changed.value || !draft.value.length) return
@@ -90,6 +111,7 @@ function saveSelection() {
 function beginCheck() {
   const scopeRef = view.value?.scope.scopeRef
   if (!scopeRef || changed.value) return
+  if (mode.value === 'online') return emit('live', scopeRef)
   if (start?.scopeRef !== scopeRef) start = { scopeRef, key: crypto.randomUUID() }
   const key = start.key
   return act(async () => {
@@ -101,30 +123,81 @@ function beginCheck() {
   })
 }
 
-function openOriginal(revisionId: string, targetPages: (string | undefined)[] = [undefined]) {
+function openOriginal(revisionId: string, targetPages: (string | undefined)[] = [undefined], fragmentId?: string) {
   const version = view.value?.scope.scopeVersion
   if (version === undefined) return
   return act(async () => {
-    const result = await readOriginal(props.project.projectId, revisionId, version, targetPages.at(-1))
+    const result = await readOriginal(props.project.projectId, revisionId, version, targetPages.at(-1), fragmentId)
     if (!active || view.value?.scope.scopeVersion !== version) return
     original.value = result
     pages.value = targetPages
+  })
+}
+
+function search() {
+  const current = view.value?.scope
+  if (!current || !searchText.value.trim()) return
+  return act(async () => {
+    searchResult.value = await searchMaterialsApi(props.project.projectId, current.scopeVersion, searchText.value.trim())
   })
 }
 </script>
 
 <template>
   <div class="project-materials" aria-labelledby="project-heading">
-    <h2 id="project-heading">{{ project.name }}</h2>
+    <h2 id="project-heading">检验范围</h2>
     <div class="project-actions">
-      <button type="button" :disabled="busy || !view" @click="importMarkdown">选择 Markdown 文件</button>
+      <button type="button" :disabled="busy || !view" @click="importMarkdown">选择学习资料（可多选）</button>
       <button type="button" class="secondary" :disabled="busy" @click="refresh">刷新项目</button>
     </div>
     <p v-if="failure" class="feedback failed" role="alert">{{ failure }}</p>
     <p v-if="message" class="feedback" role="status">{{ message }}</p>
     <template v-if="view">
       <p class="notice">范围版本 {{ view.scope.scopeVersion }} · 已选 {{ view.scope.ready.length }} 份资料</p>
-      <p v-if="!view.materials.length" class="notice">暂无资料，请选择一个 Markdown 文件。</p>
+      <details v-if="nodes.length" class="study-graph">
+        <summary>知识图谱与学习顺序 · {{ nodes.length }} 个资料主题</summary>
+        <p class="notice">按已确认的先修关系排序，同等条件下优先学习重要度高的主题。点击「查看依据」定位原文。</p>
+        <p v-if="graph?.cycles.length" class="feedback failed">循环内的先修关系已忽略，涉及 {{ graph.cycles.map(label).join('、') }}。</p>
+        <fieldset :disabled="busy || changed">
+          <legend>{{ changed ? '请先保存资料范围' : '编辑主题与重要度（0 至 5）' }}</legend>
+          <form v-for="(node,i) in nodes" :key="node.id" class="project-actions" @submit.prevent="reviseGraph({action:'NODE',src:node.id,dst:node.id,importance:node.importance,reason:node.label})">
+            <button type="button" class="secondary" @click="openOriginal(node.id,[undefined],node.fragment)">{{ i+1 }} · 查看依据</button>
+            <input v-model="node.label" aria-label="资料主题" required maxlength="160" />
+            <input v-model.number="node.importance" aria-label="重要度" type="number" min="0" max="5" required />
+            <button>保存主题</button>
+          </form>
+          <ul>
+            <li v-for="edge in graph?.edges" :key="edge.src+edge.dst">
+              {{ label(edge.src) }} → {{ label(edge.dst) }} · {{ edge.status==='VALID'?'已确认':edge.status==='PENDING'?'待确认':'已撤销' }} · {{ edge.reason }}
+              <button class="secondary" type="button" @click="reviseGraph({action:edge.status==='VALID'?'REVOKED':'VALID',src:edge.src,dst:edge.dst,importance:0,reason:edge.status==='VALID'?'手动撤销':'手动确认先修关系'})">{{ edge.status==='VALID'?'撤销':'确认先修' }}</button>
+            </li>
+          </ul>
+          <form v-if="nodes.length>1" class="project-actions" @submit.prevent="reviseGraph({action:'VALID',src:fromNode,dst:toNode,importance:0,reason})">
+            <label>先学<select v-model="fromNode" required><option v-for="n in nodes" :key="n.id" :value="n.id">{{ n.label }}</option></select></label>
+            <label>再学<select v-model="toNode" required><option v-for="n in nodes" :key="n.id" :value="n.id">{{ n.label }}</option></select></label>
+            <input v-model="reason" maxlength="160" required placeholder="先修理由" aria-label="先修理由" />
+            <button :disabled="fromNode===toNode || !reason.trim()">添加先修关系</button>
+          </form>
+        </fieldset>
+      </details>
+      <section v-if="view.scope.ready.length" class="material-search" aria-label="资料关键词检索">
+        <h3>资料检索</h3>
+        <form class="project-actions" @submit.prevent="search">
+          <label><span>检索词</span><input v-model="searchText" maxlength="500" required placeholder="输入要查找的概念或原句" /></label>
+          <button type="submit" :disabled="busy || !searchText.trim()">搜索</button>
+        </form>
+        <p v-if="searchResult" class="notice">{{ searchResult.mode === 'KEYWORD_ONLY' ? '仅关键词检索' : '混合检索 · BM25 + BGE-M3' }} · 结果绑定范围版本 {{ searchResult.scopeVersion }}</p>
+        <p v-for="gap in searchResult?.gaps" :key="gap" class="notice">{{ gap }}</p>
+        <ul v-if="searchResult?.results.length" aria-label="检索结果">
+          <li v-for="item in searchResult.results" :key="item.revisionId + item.fragmentId">
+            <strong>{{ item.displayName }} · 第 {{ item.lineStart }}–{{ item.lineEnd }} 行</strong>
+            <pre>{{ item.snippet }}</pre>
+            <button type="button" class="secondary" :disabled="busy" @click="openOriginal(item.revisionId,[undefined],item.fragmentId)">回看原文位置</button>
+          </li>
+        </ul>
+        <p v-else-if="searchResult" class="notice">当前范围没有匹配片段。</p>
+      </section>
+      <p v-if="!view.materials.length" class="notice">支持本机解析 PDF、DOC、DOCX 和 Markdown。导入后，勾选要检验的资料，再保存范围。</p>
       <ul v-else class="materials-list" aria-label="项目资料">
         <li v-for="material in view.materials" :key="material.revisionId">
           <label class="material-choice">
@@ -142,7 +215,14 @@ function openOriginal(revisionId: string, targetPages: (string | undefined)[] = 
       </ul>
       <button v-if="view.materials.length" type="button" :disabled="busy || !changed || !draft.length"
               @click="saveSelection">保存资料范围</button>
-      <button v-if="view.scope.ready.length" type="button" :disabled="busy || changed" @click="beginCheck">开始日常检验</button>
+      <template v-if="view.scope.ready.length">
+        <div class="project-actions" role="radiogroup" aria-label="检验方式">
+          <label><input v-model="mode" type="radio" value="local" /> 离线演示</label>
+          <label><input v-model="mode" type="radio" value="online" /> DeepSeek 练习</label>
+        </div>
+        <p class="notice">{{ mode === 'local' ? '使用随包的同名资料.md，离线完成两题。' : '按资料与标题顺序练习，最多 10 段，每段不超过 400 字符。打开预览免费，发送前逐次确认。' }}</p>
+        <button type="button" :disabled="busy || changed" @click="beginCheck">开始日常检验</button>
+      </template>
     </template>
     <article v-if="original" class="material-original" aria-labelledby="original-heading">
       <h3 id="original-heading">原文 · {{ original.displayName }}</h3>

@@ -37,7 +37,21 @@ pub struct Confirmation {
     zero_cost_budget: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Practice {
+    index: i32,
+    project_id: String,
+    scope_ref: String,
+    action: String,
+    config_version: u64,
+    digest: String,
+    answer: String,
+    confirmed: bool,
+}
+
 pub enum Operation {
+    Practice(Practice),
     Read,
     Save(Save),
     Enable {
@@ -58,6 +72,28 @@ pub enum Operation {
 pub fn execute(child: &mut Child, instance: &str, root: &Path, op: Operation) -> Result<Value> {
     let dir = root.join("credentials").join("dialogue");
     match op {
+        Operation::Practice(p) => {
+            let mut command = json!({"op":"practice","index":p.index,"action":p.action,"projectId":p.project_id,
+                "scopeRef":p.scope_ref,"configVersion":p.config_version,"answer":p.answer,
+                "confirmed":p.confirmed,"digest":p.digest,"requestId":random_hex::<16>()?});
+            if !matches!(p.action.as_str(), "preview" | "history" | "review" | "draft" | "edit" | "rollback-review" | "save-review") {
+                if !p.confirmed || !matches!(p.action.as_str(), "question" | "evaluate" | "follow" | "correct" | "summary"
+                    | "reassess" | "retest-question" | "retest-answer") {
+                    return Err("INVALID_SETTINGS_REQUEST");
+                }
+                let config = request(child, instance, json!({"op":"read"}))?;
+                if config["configVersion"] != p.config_version
+                    || config["provider"] != "DeepSeek"
+                    || config["endpoint"] != "https://api.deepseek.com"
+                    || config["model"] != "deepseek-flash"
+                {
+                    return Err("STALE_CONFIG");
+                }
+                let reference = config["credentialRef"].as_str().ok_or("INVALID_CREDENTIAL")?;
+                command["credential"] = Value::String(load_credential(&dir, reference)?);
+            }
+            request(child, instance, command)
+        }
         Operation::Read => read_view(child, instance, &dir, json!({"op":"read"})),
         Operation::Enable {
             config_version,
@@ -186,6 +222,8 @@ fn request(child: &mut Child, instance: &str, command: Value) -> Result<Value> {
         Some("INVALID_MODEL_CONFIG") => Err("INVALID_MODEL_CONFIG"),
         Some("INVALID_SETTINGS_REQUEST") => Err("INVALID_SETTINGS_REQUEST"),
         Some("STALE_CONFIG") => Err("STALE_CONFIG"),
+        Some("BUDGET_EXHAUSTED") => Err("BUDGET_EXHAUSTED"),
+        Some("PRACTICE_FAILED") => Err("PRACTICE_FAILED"),
         Some("CREDENTIAL_ACTION_REQUIRED") => Err("CREDENTIAL_ACTION_REQUIRED"),
         Some("PROBE_RECEIPT_NOT_FOUND") => Err("PROBE_RECEIPT_NOT_FOUND"),
         Some("OUTBOUND_DISABLED") => Err("OUTBOUND_DISABLED"),
@@ -205,6 +243,7 @@ pub(super) fn pipe_request(
     let id = random_hex::<16>()?;
     let mut frame = json!({"type":kind,"coreInstanceId":instance,"request":id});
     frame["payload"] = command;
+    let paid = frame["payload"]["op"] == "practice" && frame["payload"]["confirmed"] == true;
     let encoded = serde_json::to_vec(&frame);
     if let Value::String(secret) = &mut frame["payload"]["credential"] {
         clear_string(secret);
@@ -223,7 +262,8 @@ pub(super) fn pipe_request(
     encoded.fill(0);
     result?;
 
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + Duration::from_secs(if paid { 135 } else { 4 });
+    let max_reply = if frame["payload"]["op"] == "practice" { 65536 } else { 8192 };
     let mut bytes = Vec::new();
     while Instant::now() < deadline {
         let available = child.available().map_err(|_| "MODEL_PIPE_FAILED")?;
@@ -245,7 +285,7 @@ pub(super) fn pipe_request(
                 }
                 return Ok(reply["result"].clone());
             }
-            if bytes.len() >= 8192 || byte[0] == b'\r' {
+            if bytes.len() >= max_reply || byte[0] == b'\r' {
                 return Err("MODEL_PIPE_FAILED");
             }
             bytes.push(byte[0]);
@@ -381,6 +421,87 @@ pub(super) fn dpapi(bytes: &[u8], protect: bool) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore]
+    fn deepseek_synthetic_batch() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        assert_eq!(
+            std::env::var("KNOWRIFT_APPROVED_BATCH").as_deref(),
+            Ok("deepseek-synthetic-5cny-v1")
+        );
+        let backend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backend");
+        let mut child = Command::new("D:/java/jdk-17/bin/java.exe")
+            .current_dir(backend)
+            .args([
+                "-Dloader.path=target/test-classes/",
+                "-Dloader.main=app.knowrift.adapter.workspace.SyntheticBatchMain",
+                "-cp",
+                "target/knowrift-core.jar",
+                "org.springframework.boot.loader.launch.PropertiesLauncher",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("could not start synthetic batch");
+        let started = Instant::now();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let ok = reader.read_line(&mut line).is_ok();
+            let _ = tx.send((ok, line));
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        });
+        let result = (|| -> std::result::Result<(), &'static str> {
+            let (ok, line) = rx
+                .recv_timeout(Duration::from_secs(180))
+                .map_err(|_| "batch readiness timed out")?;
+            let line = line.trim_end_matches(['\r', '\n']);
+            let reference = line
+                .strip_prefix("READY ")
+                .filter(|r| valid_ref(r))
+                .ok_or("invalid batch readiness")?;
+            if !ok {
+                return Err("batch readiness failed");
+            }
+            let dir =
+                PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA unavailable")?)
+                    .join("KnowriftDemo/m1-local-fixture/credentials/dialogue");
+            let mut key = load_credential(&dir, reference)?;
+            let mut stdin = child.stdin.take().ok_or("batch input unavailable")?;
+            let written = stdin
+                .write_all(key.as_bytes())
+                .and_then(|_| stdin.write_all(b"\n"));
+            clear_string(&mut key);
+            drop(stdin);
+            written.map_err(|_| "batch input failed")?;
+            loop {
+                if let Some(status) = child.try_wait().map_err(|_| "batch wait failed")? {
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err("batch failed")
+                    };
+                }
+                if started.elapsed() >= Duration::from_secs(180) {
+                    return Err("batch timed out");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })();
+        if result.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(result.is_ok(), "{}", result.unwrap_err());
+    }
 
     #[test]
     fn windows_round_trip_and_protection_failure_leave_existing_ciphertext() {

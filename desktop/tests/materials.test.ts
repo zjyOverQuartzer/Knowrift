@@ -36,7 +36,7 @@ test('an import receipt delivered after switching projects does not poll or upda
     scope: { scopeVersion: 0, ready: [], pending: [], excluded: [], mastered: 0, total: 0, scopeRef: 'scope' },
     materials: [],
   })
-  type Receipt = { taskId: string; revisionId: string }
+  type Receipt = Awaited<ReturnType<typeof pickMaterial>>
   let deliver!: (value: Receipt) => void
   vi.mocked(pickMaterial).mockReturnValue(new Promise(resolve => { deliver = resolve }))
   const project = ref({ projectId: 'A', name: 'First project' })
@@ -55,7 +55,7 @@ test('an import receipt delivered after switching projects does not poll or upda
   expect(pickMaterial).toHaveBeenCalledWith('A')
   project.value = { projectId: 'B', name: 'Second project' }
   await nextTick()
-  deliver({ taskId: 'old-task', revisionId: 'old-revision' })
+  deliver({ tasks: [{ taskId: 'old-task', revisionId: 'old-revision' }], failed: [] })
   await pending
   await nextTick()
   expect(readImportTask).not.toHaveBeenCalled()

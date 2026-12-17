@@ -19,7 +19,7 @@ from verify_core import input_frame, request
 
 
 @contextmanager
-def core(build, workspace):
+def core(build, workspace, *, with_host=False):
     workspace.mkdir(parents=True)
     instance, token = secrets.token_hex(16), secrets.token_hex(32)
     database = workspace / "knowrift.sqlite3"
@@ -44,7 +44,16 @@ def core(build, workspace):
                 assert code == status, (path, code, response)
                 return response["data"]
 
-            yield call, instance, token
+            def host(**payload):
+                request_id = secrets.token_hex(16)
+                frame = dict(type="check.host", request=request_id, coreInstanceId=instance, payload=payload)
+                child.stdin.write(json.dumps(frame).encode() + b"\n")
+                child.stdin.flush()
+                reply = json.loads(child.stdout.readline())
+                assert reply["request"] == request_id and reply["coreInstanceId"] == instance
+                return reply["result"]
+
+            yield (call, instance, token, host) if with_host else (call, instance, token)
         finally:
             child.stdin.close()
             try:
@@ -68,7 +77,7 @@ def wait_for(read, check, name, timeout=10):
         time.sleep(.04)
 
 
-def submit(call, workspace, instance, token):
+def submit(call, workspace, instance, token, answer="进程各有独立的地址空间。", hint_state=None):
     project = call("projects", 201, name="S05 合成资料", idempotencyKey="project")["projectId"]
     raw = SAMPLE.encode()
     inbox = workspace / "material-inbox" / instance
@@ -98,7 +107,20 @@ def submit(call, workspace, instance, token):
     clock.restype = ctypes.c_uint64
     call(path + "/presentations", 201, **identity, sessionId=sid, event="TEXT_VISIBLE",
          visibleQuestionId=question, occurredAtTickMs=clock(), idempotencyKey="show")
-    answer = "进程各有独立的地址空间。"
+    if hint_state is not None:
+        hint_command = dict(**identity, visibleQuestionId=question, idempotencyKey="hint")
+        hint = call(path + "/hints", 201, **hint_command)
+        assert hint.get("hintId") and hint.get("text"), hint
+        assert call(path + "/hints", 200, **hint_command) == hint
+        states = {"GENERATED": [], "UNRESOLVED": ["UNRESOLVED"], "SHOWN": ["UNRESOLVED", "SHOWN"]}
+        for stage in states[hint_state]:
+            delivery = dict(**identity, visibleQuestionId=question, idempotencyKey="hint-" + stage, hintId=hint["hintId"],
+                            state=stage, channel="TEXT", occurredAtTickMs=clock())
+            result = call(path + "/hint-deliveries", 201, **delivery)
+            assert call(path + "/hint-deliveries", 200, **delivery) == result
+            assert call(path + "/hint-deliveries", 200, **(delivery | {"idempotencyKey": "repeat-" + stage})) == result
+        with closing(sqlite3.connect(workspace / "knowrift.sqlite3")) as db:
+            assert db.execute("SELECT cv FROM draft WHERE state='ACTIVE'").fetchone()[0] == 0
     edit = call(path + "/inputs", 201, **identity, visibleQuestionId=question, action="EDIT_TEXT",
                 expectedInputVersion=0, segmentId=segment, idempotencyKey="edit", text=answer)
     started = clock()

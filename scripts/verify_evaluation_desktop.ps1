@@ -7,7 +7,8 @@ function Find-CheckButton([string]$Name) {
     }
     Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
         $_.Current.IsEnabled -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
-        ($_.Current.AutomationId -eq $Name -or $_.Current.Name -eq $label -or $_.Current.Name -eq $Name)
+        ($_.Current.AutomationId -eq $Name -or $_.Current.Name -eq $label -or $_.Current.Name -eq $Name -or
+         ($Name -eq 'next-question' -and $_.Current.Name -eq '继续追问'))
     } | Select-Object -First 1
 }
 function Current-AnswerSnapshot {
@@ -45,15 +46,26 @@ function Wait-CheckPhase([string]$Phase,[int]$Answers) {
     } "daily-check phase $Phase with $Answers accepted answers"
 }
 
+$firstAnswer = if ($VerifyHints) { '进程拥有独立的地址空间。' } elseif ($VerifyLocalFeedback) { '进程有地址空间。' } else { '进程各有独立的地址空间。' }
+$secondAnswer = if ($VerifyLocalFeedback) { '同一进程内的线程各有独立的地址空间。' } else { '同一进程内的线程共享地址空间。' }
 try {
     $null = Wait-KnowriftUi { Find-KnowriftAnswer } 'first question editor'
     $null = Wait-KnowriftUi { Find-KnowriftButton '确认提交' } 'first submission enabled'
     $result.steps += 'Entered first synthetic question from the original project and daily check flow.'
     Save-KnowriftScreen '01-first-question.png'
+    if ($VerifyHints) {
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton '查看提示' } 'request text hint')
+        Wait-CheckText '已查看提示，本题计为辅助作答' 'text hint confirmed'
+        Save-KnowriftScreen '01a-shown-hint.png'
+    }
 
-    Type-CheckAnswer '进程各有独立的地址空间。'
-    $null = Wait-KnowriftUi { Find-KnowriftButton '确认提交' } 'first answer saved'
-    Invoke-KnowriftButton (Find-CheckButton '确认提交')
+    Type-CheckAnswer $firstAnswer
+    $submit = Wait-KnowriftUi {
+        if ((Read-KnowriftCheck).text -eq $firstAnswer -and (Find-KnowriftText '文字已保存')) {
+            Find-CheckButton '确认提交'
+        }
+    } 'first answer persisted and submission enabled'
+    Invoke-KnowriftButton $submit
     Wait-AnswerCount 1
     Wait-CheckText '回答已接收' 'first answer accepted'
     Wait-CheckText '评价未完成' 'first evaluation failed and retry is available'
@@ -74,11 +86,11 @@ try {
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '历史记录' } 'open incomplete history')
         if ($VerifySummary) {
             Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '只读查看' } 'read intermediate savepoint')
-            Wait-CheckText '进程各有独立的地址空间。' 'original first answer at intermediate savepoint'
+            Wait-CheckText $firstAnswer 'original first answer at intermediate savepoint'
             $null = Wait-KnowriftUi {
                 $markdown = Read-KnowriftSummary
-                if ($markdown -and $markdown.Contains('进程各有独立的地址空间。') -and
-                    !$markdown.Contains('同一进程内的线程共享地址空间。')) {
+                if ($markdown -and $markdown.Contains($firstAnswer) -and
+                    !$markdown.Contains($secondAnswer)) {
                     $markdown
                 } elseif (!$markdown) {
                     $refresh = Find-KnowriftButton '刷新总结状态'
@@ -94,6 +106,8 @@ try {
 
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'retry-evaluation' } 'retry evaluation action')
     $null = Wait-KnowriftUi { Find-KnowriftText '逐要点评价已完成' } 'retried evaluation feedback'
+    if ($VerifyHints) { Wait-CheckText '请在追问中不看提示' 'assisted correct answer needs independent verification' }
+    elseif ($VerifyLocalFeedback) { Wait-CheckText '回答不完整' 'first answer needs more detail' }
     $snapshot = Current-AnswerSnapshot
     if ($snapshot.counts.retry_receipt -ne 1 -or $snapshot.counts.attempt -ne 2 -or $snapshot.counts.evaluation -ne 1) {
         throw 'Retry did not create exactly one receipt, successor attempt and evaluation.'
@@ -101,27 +115,51 @@ try {
     $null = Wait-KnowriftUi { Find-CheckButton 'next-question' } 'manual progression action'
     Save-KnowriftScreen '03-first-evaluation-complete.png'
 
-    Invoke-KnowriftButton (Find-CheckButton 'next-question')
+    if ($VerifyLocalFeedback) {
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'next-question' } 'enabled progression button')
+        Wait-CheckText '请补充：不同进程的地址空间是什么关系？' 'first follow-up question'
+        Wait-CheckPhase 'ANSWERING' 1
+        Save-KnowriftScreen '03a-first-follow-up.png'
+        Type-CheckAnswer '进程各有独立的地址空间。'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton '确认提交' } 'first follow-up submission')
+        Wait-AnswerCount 2
+        Wait-CheckText '要点已覆盖' 'first follow-up covered'
+        if ($VerifyHints) { Wait-CheckText '独立作答' 'unassisted follow-up' }
+        $null = Wait-KnowriftUi { Find-CheckButton 'next-question' } 'first follow-up progression'
+    }
+    Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'next-question' } 'enabled progression button')
     $null = Wait-KnowriftUi { Find-KnowriftText '同一进程内的线程共享什么？' } 'second question visible'
-    Wait-CheckPhase 'ANSWERING' 1
+    Wait-CheckPhase 'ANSWERING' $(if ($VerifyLocalFeedback) { 2 } else { 1 })
     $field = Wait-KnowriftUi { Find-KnowriftAnswer } 'second question editor unlocked'
     if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.IsReadOnly) {
         throw 'Second question editor remained locked by the previous answer receipt.'
     }
     Save-KnowriftScreen '04-second-question.png'
 
-    Type-CheckAnswer '同一进程内的线程共享地址空间。'
-    $null = Wait-KnowriftUi { (Read-KnowriftCheck).text -eq '同一进程内的线程共享地址空间。' } 'second answer draft persisted'
+    Type-CheckAnswer $secondAnswer
+    $null = Wait-KnowriftUi { (Read-KnowriftCheck).text -eq $secondAnswer } 'second answer draft persisted'
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton '确认提交' } 'second answer saved')
-    Wait-AnswerCount 2
+    Wait-AnswerCount $(if ($VerifyLocalFeedback) { 3 } else { 2 })
     Wait-CheckText '回答已接收' 'second answer accepted'
     Wait-CheckText '逐要点评价已完成' 'second evaluation feedback'
+    if ($VerifyLocalFeedback) { Wait-CheckText '存在关键错误' 'second answer incorrect' }
     $null = Wait-KnowriftUi { Find-CheckButton 'next-question' } 'final completion action'
+    if ($VerifyLocalFeedback) {
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'next-question' } 'enabled progression button')
+        Wait-CheckText '请再判断：同一进程中的线程如何使用地址空间？' 'second follow-up question'
+        Wait-CheckPhase 'ANSWERING' 3
+        Save-KnowriftScreen '04a-second-follow-up.png'
+        Type-CheckAnswer '同一进程内的线程共享地址空间。'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton '确认提交' } 'second follow-up submission')
+        Wait-AnswerCount 4
+        Wait-CheckText '要点已覆盖' 'second follow-up covered'
+        $null = Wait-KnowriftUi { Find-CheckButton 'next-question' } 'second follow-up progression'
+    }
     $beforeFinalProgress = Current-AnswerSnapshot
-    if ($beforeFinalProgress.counts.answer -ne 2 -or $beforeFinalProgress.counts.advancement -ne 1) {
+    if ($beforeFinalProgress.counts.answer -ne $(if ($VerifyLocalFeedback) { 4 } else { 2 }) -or $beforeFinalProgress.counts.advancement -ne $(if ($VerifyLocalFeedback) { 3 } else { 1 })) {
         throw 'Second answer must be accepted before final completion.'
     }
-    Invoke-KnowriftButton (Find-CheckButton 'next-question')
+    Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'next-question' } 'enabled progression button')
     $null = Wait-KnowriftUi { Find-KnowriftText '两题检验已完成' } 'both questions finished'
     if (Find-CheckButton 'retry-evaluation') { throw 'Retry appeared after completed second answer.' }
     if (Find-CheckButton 'next-question') { throw 'Progress action remained after the final question.' }
@@ -137,13 +175,17 @@ try {
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton $project } 'reopen persisted project')
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '历史记录' } 'open history')
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '只读查看' } 'open finished savepoint')
-        Wait-CheckText '进程各有独立的地址空间。' 'first saved answer after restart'
-        Wait-CheckText '同一进程内的线程共享地址空间。' 'second saved answer after restart'
+        Wait-CheckText $firstAnswer 'first saved answer after restart'
+        Wait-CheckText $secondAnswer 'second saved answer after restart'
+        if ($VerifyLocalFeedback) {
+            Wait-CheckText '进程各有独立的地址空间。' 'first follow-up after restart'
+            Wait-CheckText '同一进程内的线程共享地址空间。' 'second follow-up after restart'
+        }
         if ($VerifySummary) {
             $generated = Wait-KnowriftUi {
                 $markdown = Read-KnowriftSummary
-                if ($markdown -and $markdown.Contains('进程各有独立的地址空间。') -and
-                    $markdown.Contains('同一进程内的线程共享地址空间。')) {
+                if ($markdown -and $markdown.Contains($firstAnswer) -and
+                    $markdown.Contains($secondAnswer)) {
                     $markdown
                 } elseif (!$markdown) {
                     $refresh = Find-KnowriftButton '刷新总结状态'
@@ -151,6 +193,12 @@ try {
                 }
             } 'generated Markdown includes both answers'
             Save-KnowriftScreen '07-generated-summary.png'
+            if ($VerifyHints -and (!$generated.Contains('辅助作答') -or !$generated.Contains('独立作答'))) {
+                throw 'Missing hint history in summary'
+            }
+            if ($VerifyLocalFeedback -and ((!$VerifyHints -and !$generated.Contains('回答不完整')) -or !$generated.Contains('存在关键错误'))) {
+                throw 'Missing evaluation labels in the final summary'
+            }
             $edited = $generated.TrimEnd() + [Environment]::NewLine + [Environment]::NewLine + '演示编辑记录 KN-721'
             (Find-KnowriftSummary).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($edited)
             Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存总结' } 'save edited Markdown')
@@ -170,6 +218,8 @@ try {
     $db = Join-Path $workspace 'knowrift.sqlite3'
     $snapshotArgs = @($db, (Join-Path $root 'evaluation-snapshot.json'))
     if ($SaveAndHistory) { $snapshotArgs += '--save-history' }
+    if ($VerifyLocalFeedback) { $snapshotArgs += '--local-feedback' }
+    if ($VerifyHints) { $snapshotArgs += '--hints' }
     & py.exe -3.12 -B -X utf8 (Join-Path $PSScriptRoot 'verify_evaluation_snapshot.py') @snapshotArgs
     if ($LASTEXITCODE -ne 0) { throw 'Final two-question SQLite verification failed.' }
     $result.snapshot = Get-Content -LiteralPath (Join-Path $root 'evaluation-snapshot.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -186,7 +236,11 @@ try {
         if ($storedEdits.Count -ne 1) { throw 'Expected one managed Markdown file with the persisted edit' }
         $result.editedMarkdown = Get-FileHash -LiteralPath $storedEdits[0].FullName -Algorithm SHA256
     }
-    $result.steps += 'Accepted two answers, retried the first evaluation once, advanced manually, and ended after question two.'
+    if ($VerifyLocalFeedback) {
+        $result.steps += 'Verified two main answers, one evaluation retry and two corrected follow-ups in order.'
+    } else {
+        $result.steps += 'Accepted two answers, retried the first evaluation once, advanced manually, and ended after question two.'
+    }
     $result.artifacts = @(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $build 'knowrift.exe'),(Join-Path $build 'knowrift-core.jar'))
     $result.state = 'PASS'
     Write-Output "PASS M1-01.4 two-question real EXE evidence $root"

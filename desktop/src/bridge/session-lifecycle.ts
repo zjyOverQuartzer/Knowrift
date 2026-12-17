@@ -21,9 +21,10 @@ export interface HistoryPage {
 export interface SavepointQuestion {
   questionId: string
   questionText: string
+  followUpIndex?: number
   confirmedText: string | null
   answerDurationMs: number | null
-  feedback?: { summary?: string; findings?: Array<{ status?: string; title?: string; detail?: string }> } | null
+  feedback?: { summary?: string; findings?: Array<{ status?: string; title?: string; detail?: string; sourceQuote?: string; answerQuote?: string; assistance?: string }> } | null
 }
 
 export interface SavepointView {

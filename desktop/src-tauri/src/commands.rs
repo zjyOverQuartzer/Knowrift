@@ -51,7 +51,7 @@ pub async fn pick_material(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Workspace>,
     project_id: String,
-) -> Result<Option<materials::Imported>, String> {
+) -> Result<Option<serde_json::Value>, String> {
     let core = state.client()?;
     let workspace = state.directory().to_owned();
     let owner = window.hwnd().map_err(|_| "FILE_PICKER_UNAVAILABLE")?.0 as isize;
@@ -79,6 +79,7 @@ pub async fn select_material_scope(
     project_id: String,
     expected_scope_version: u64,
     material_revision_ids: Vec<String>,
+    graph_edit: Option<Value>,
     idempotency_key: String,
 ) -> Result<Value, String> {
     let core = state.client()?;
@@ -88,6 +89,7 @@ pub async fn select_material_scope(
             &project_id,
             expected_scope_version,
             material_revision_ids,
+            graph_edit,
             idempotency_key,
         )
     })
@@ -117,7 +119,27 @@ pub async fn read_material_original(
     .await
 }
 
+#[tauri::command]
+pub async fn search_materials(
+    state: tauri::State<'_, Workspace>,
+    project_id: String,
+    scope_version: u64,
+    query: String,
+) -> Result<Value, String> {
+    let core = state.client()?;
+    run_material(move || materials::search(&core, &project_id, scope_version, query)).await
+}
+
 use crate::core::model_settings::{Confirmation, Operation, Save};
+
+#[tauri::command]
+pub async fn live_practice(
+    state: tauri::State<'_, Workspace>,
+    practice: crate::core::model_settings::Practice,
+) -> Result<Value, String> {
+    let send = state.model_settings_sender();
+    run_material(move || send(Operation::Practice(practice))).await
+}
 
 #[tauri::command]
 pub async fn read_model_settings(state: tauri::State<'_, Workspace>) -> Result<Value, String> {
@@ -212,15 +234,18 @@ mod tests {
                 "allow-read-import-task",
                 "allow-select-material-scope",
                 "allow-read-material-original",
+        "allow-search-materials",
                 "allow-start-check",
                 "allow-read-check",
                 "allow-present-check",
                 "allow-edit-check",
+                "allow-check-hint",
                 "allow-follow-check",
                 "allow-check-items",
                 "allow-check-clock",
                 "allow-retry-evaluation",
                 "allow-progress-check",
+                "allow-review-check",
                 "allow-retry-receipt",
                 "allow-list-session-history",
                 "allow-read-session-savepoint",
@@ -233,6 +258,7 @@ mod tests {
                 "allow-answer-receipt",
                 "allow-pending-answer",
                 "allow-pause-check-clock",
+                "allow-live-practice",
                 "allow-read-model-settings",
                 "allow-save-model-settings",
                 "allow-enable-model-probe",
@@ -340,6 +366,23 @@ pub async fn edit_check(
 }
 
 #[tauri::command]
+pub async fn check_hint(
+    workspace: tauri::State<'_, Workspace>,
+    instance: String,
+    scope: checks::Scope,
+    key: String,
+    hint_id: Option<String>,
+    state: String,
+) -> Result<Value, String> {
+    let core = workspace.client()?;
+    let journal = workspace.answers.clone();
+    run_material(move || {
+        journal.editable(|| checks::hint(&core, &instance, scope, &key, hint_id, &state))
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn follow_check(
     state: tauri::State<'_, Workspace>,
     instance: String,
@@ -406,6 +449,35 @@ pub async fn retry_evaluation(
         content_version,
         answer,
         previous_attempt,
+        key,
+    ))
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn review_check(
+    state: tauri::State<'_, Workspace>,
+    instance: String,
+    project: String,
+    session: String,
+    draft: String,
+    content_version: u64,
+    prior: String,
+    reason: String,
+    answer: String,
+    key: String,
+) -> Result<Value, String> {
+    run_material(checks::review(
+        &state,
+        instance,
+        project,
+        session,
+        draft,
+        content_version,
+        prior,
+        reason,
+        answer,
         key,
     ))
     .await

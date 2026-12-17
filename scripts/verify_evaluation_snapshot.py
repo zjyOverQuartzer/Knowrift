@@ -7,7 +7,7 @@ import sqlite3
 import sys
 
 
-def verify(database, save_history=False):
+def verify(database, save_history=False, local_feedback=False, hints=False):
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         counts = {
@@ -17,18 +17,20 @@ def verify(database, save_history=False):
         }
         expected = dict(answer=2, answer_receipt=2, attempt=3, retry_receipt=1,
                         evaluation=2, adoption=2, advancement=2)
+        if local_feedback:
+            expected.update(answer=4, answer_receipt=4, attempt=5, evaluation=4, adoption=4, advancement=4)
         if counts != expected:
             raise ValueError(f"Unexpected desktop record counts: {counts}")
         rows = db.execute("""SELECT a.sid, a.did, a.qid, a.aid, a.duration_ms,
                                     initial.tid AS initial_tid, initial.state AS initial_state,
                                     retry.tid AS retry_tid, retry.previous_tid, retry.state AS retry_state,
                                     adopted.eid, adopted.tid AS evaluation_tid, current.did AS adopted_draft,
-                                    step.eid AS advancement_eid, step.next_qid,
+                                    step.eid AS advancement_eid, step.next_qid, step.decision,
                                     (SELECT count(*) FROM finding f
                                        WHERE f.sid=adopted.sid AND f.eid=adopted.eid) AS findings,
                                     (SELECT count(*) FROM answer_evidence e
                                        WHERE e.sid=adopted.sid AND e.eid=adopted.eid AND e.aid=a.aid
-                                         AND e.independent=1
+                                         AND e.independent=CASE WHEN ? AND retry.tid IS NOT NULL THEN 0 ELSE 1 END
                                          AND e.quote=substr(a.confirmed_text,e.start_offset+1,e.end_offset-e.start_offset))
                                        AS verified_answer_quotes
                              FROM answer a
@@ -39,11 +41,14 @@ def verify(database, save_history=False):
                              JOIN evaluation adopted ON adopted.sid=a.sid AND adopted.eid=current.eid
                              LEFT JOIN retry_receipt rr ON rr.sid=a.sid AND rr.did=current.did AND rr.aid=a.aid
                              LEFT JOIN attempt retry ON retry.sid=rr.sid AND retry.tid=rr.tid
-                             ORDER BY step.next_qid IS NULL""").fetchall()
-        if len(rows) != 2:
+                             ORDER BY step.rowid""", (hints,)).fetchall()
+        if len(rows) != (4 if local_feedback else 2):
             raise ValueError("Each answer must have a matching receipt, adoption and advancement")
-        first, second = (dict(row) for row in rows)
-        if (first["sid"], first["adopted_draft"], first["next_qid"]) != (second["sid"], second["did"], second["qid"]) \
+        rows = [dict(row) for row in rows]
+        first, second = rows[0], rows[-1]
+        if local_feedback and ([row["decision"] for row in rows] != ["FOLLOW_UP", "PASSED", "FOLLOW_UP", "PASSED"] or any(a["next_qid"] != b["qid"] for a, b in zip(rows, rows[1:]))):
+            raise ValueError("Expected two follow-ups and two passed advances in order")
+        if (not local_feedback and (first["sid"], first["adopted_draft"], first["next_qid"]) != (second["sid"], second["did"], second["qid"])) \
                 or first["qid"] == second["qid"] or second["next_qid"] is not None:
             raise ValueError("The first advancement must lead to the second question and stop there")
         if (first["initial_state"] not in ("FAILED", "TIMED_OUT", "CANCELLED")
@@ -65,7 +70,12 @@ def verify(database, save_history=False):
             raise ValueError("The session did not reach its final phase")
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise ValueError("The desktop run left invalid SQLite references")
-        report = {"state": "PASS", "counts": counts, "draft": dict(draft), "answers": [first, second]}
+        report = {"state": "PASS", "counts": counts, "draft": dict(draft), "answers": rows}
+        if hints:
+            states = [row[0] for row in db.execute("""SELECT json_extract(payload_json,'$.state')
+                        FROM interaction WHERE kind='HINT_DELIVERY' ORDER BY seq""")]
+            assert states == ["UNRESOLVED", "SHOWN"], states
+            report["hintDelivery"] = states
         if save_history:
             points = [dict(row) for row in db.execute("""
                 SELECT p.save_id, p.did, p.finished, d.base_save_id, d.state,
@@ -99,13 +109,14 @@ def read_counts(database):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    save_history = bool(args and args[-1] == "--save-history")
-    if save_history:
-        args.pop()
+    save_history = "--save-history" in args
+    local_feedback = "--local-feedback" in args
+    hints = "--hints" in args
+    args = [arg for arg in args if arg not in ("--save-history", "--local-feedback", "--hints")]
     if len(args) == 2 and args[0] == "counts":
         report = json.dumps(read_counts(Path(args[1])), ensure_ascii=False) + "\n"
     elif len(args) in (1, 2):
-        report = json.dumps(verify(Path(args[0]), save_history), ensure_ascii=False, indent=2) + "\n"
+        report = json.dumps(verify(Path(args[0]), save_history, local_feedback, hints), ensure_ascii=False, indent=2) + "\n"
     else:
         sys.exit("usage: verify_evaluation_snapshot.py <database> [<report.json>] [--save-history] | counts <database>")
     if len(args) == 2 and args[0] != "counts":

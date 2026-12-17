@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { assistanceLabel, checkHint, findingLabel } from './bridge/checks'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { answerReceipt, pendingAnswer, progressCheck, readRetryReceipt, retryEvaluation, submitAnswer, type ReceiptState } from './bridge/checks'
+import { reviewCheck, answerReceipt, pendingAnswer, progressCheck, readRetryReceipt, retryEvaluation, submitAnswer, type ReceiptState } from './bridge/checks'
 import { checkItems, clock, edit, follow, pauseCheck, present, readCheck, target, type CheckPair } from './bridge/checks'
 import { closeDraft, readOperationReceipt } from './bridge/session-lifecycle'
 
@@ -25,6 +26,9 @@ const progressKey = ref('')
 const showExitChoices = ref(false)
 const lifecycleBusy = ref(false)
 const lifecycleMessage = ref('')
+const hintBusy = ref(false)
+const hintText = ref('')
+const hintElement = ref<HTMLElement>()
 let closeIntent: { identity: string; key: string; operation: 'SAVE' | 'DISCARD' } | undefined
 const retryReceiptPending = ref(false)
 const retryFrozen = ref<{ scope: string; key: string }>()
@@ -32,7 +36,7 @@ let receiptEpoch = 0
 let querying = false
 let editorEpoch = 0
 const canSubmit = computed(() => lock.value === 'NONE' && connected.value && props.ready
-  && !!text.value.trim() && text.value === saved.value && !saving.value
+  && !!text.value.trim() && text.value === saved.value && !saving.value && !hintBusy.value
   && pair.value?.snapshot.session.presentation.phase === 'ANSWERING'
   && pair.value.visible.allowedActions.includes('SUBMIT'))
 let storedText = ''
@@ -76,6 +80,7 @@ function install(incoming: CheckPair) {
   const dirty = text.value !== storedText
   pair.value = incoming
   if (newQuestion) {
+    hintText.value = ''
     lock.value = 'NONE'
     accepted.value = ''
     evaluationMessage.value = ''
@@ -84,9 +89,10 @@ function install(incoming: CheckPair) {
     retryReceiptPending.value = false
     retryFrozen.value = undefined
   }
+  if (incoming.visible.hint?.state === 'SHOWN' && incoming.visible.hint.text) hintText.value = incoming.visible.hint.text
   if (visibleInput.kind === 'ACCEPTED') {
     lock.value = 'ACCEPTED'
-    accepted.value = '回答已接收'
+    text.value = visibleInput.text ?? (newQuestion ? '' : text.value)
     const attempt = incoming.visible.currentAttempt ?? session.currentAttempt
     if (attempt && (!attempt.answerId || attempt.answerId === (incoming.visible.answerId ?? session.answerId))) evaluationMessage.value = attempt.state === 'COMPLETED' ? '评价已完成'
       : ['FAILED', 'TIMED_OUT', 'CANCELLED'].includes(attempt.state) ? '评价未完成' : '评价进行中'
@@ -244,6 +250,28 @@ async function retryEvaluationNow() {
   } finally { retryBusy.value = false }
 }
 
+const objection = ref('')
+const reviewAnswer = ref('')
+const reviewNotice = ref('')
+const conclusions: Record<string,string> = { COMPLETE:'已覆盖', INCOMPLETE:'不完整', ASSISTED:'辅助作答', UNRESOLVED:'待核对', INCORRECT:'有错误', UNCERTAIN:'待确认' }
+async function reviewLocal() {
+  const current = pair.value
+  const selected = current?.visible.reviews?.find(r => r.answer === reviewAnswer.value)
+  if (!current || !selected || !objection.value.trim() || progressBusy.value) return
+  progressBusy.value = true
+  reviewNotice.value = ''
+  try {
+    await reviewCheck(current, props.project, selected.answer, selected.evaluation, objection.value.trim())
+    const updated = await readCheck(props.project, props.session)
+    if (disposed) return
+    install(updated)
+    const result = updated.visible.reviews?.find(r => r.answer === selected.answer)
+    reviewNotice.value = '复核后 · ' + (conclusions[result?.conclusion ?? ''] ?? '请刷新核对') + '。保存退出会保留本次复核，放弃本轮将回到上次保存点。'
+    objection.value = ''
+  } catch { reviewNotice.value = '复核未确认，请刷新并核对采用版本。' }
+  finally { progressBusy.value = false }
+}
+
 async function nextQuestion() {
   const current = pair.value
   const answer = current?.visible.answerId ?? current?.snapshot.session.answerId
@@ -264,7 +292,8 @@ async function nextQuestion() {
         || afterProgress.snapshot.session.presentation.presentationId !== oldPresentation) return
     const refreshed = await readCheck(props.project, props.session)
     if (disposed || stamp !== receiptEpoch) return
-    if (refreshed.visible.visibleQuestionId !== oldQuestion && refreshed.snapshot.session.presentation.presentationId === oldPresentation) {
+    if (refreshed.snapshot.session.presentation.phase !== 'ENDED'
+        && refreshed.visible.visibleQuestionId !== oldQuestion && refreshed.snapshot.session.presentation.presentationId === oldPresentation) {
       throw new Error('PROGRESSION_SNAPSHOT_MISMATCH')
     }
     install(refreshed)
@@ -293,6 +322,30 @@ async function confirmAnswer() {
     lock.value = 'PENDING'
   }
   await reconcile()
+}
+
+async function showHint() {
+  const current = pair.value
+  if (!current || hintBusy.value || lock.value !== 'NONE' || !connected.value || !props.ready || current.snapshot.session.presentation.phase !== 'ANSWERING' || current.visible.input.kind !== 'TEXT') return
+  hintBusy.value = true
+  const originalIdentity = identity
+  try {
+    const requested = await checkHint(current, props.project, crypto.randomUUID(), null, 'REQUEST')
+    await checkHint(current, props.project, crypto.randomUUID(), requested.hintId, 'UNRESOLVED')
+    if (disposed || identity !== originalIdentity) return
+    hintText.value = requested.text
+    await nextTick()
+    hintElement.value?.scrollIntoView({ block: 'nearest' })
+    await new Promise(requestAnimationFrame)
+    await new Promise(requestAnimationFrame)
+    if (disposed || identity !== originalIdentity || document.hidden || !props.ready || !hintElement.value?.isConnected || hintElement.value.getBoundingClientRect().height === 0) return
+    await checkHint(current, props.project, crypto.randomUUID(), requested.hintId, 'SHOWN')
+  } catch {
+    failure.value = '提示状态尚未确认，请重新查看提示核对。'
+  } finally {
+    try { if (!disposed) install(await readCheck(props.project, props.session)) } catch { reread = true }
+    hintBusy.value = false
+  }
 }
 
 async function pulse() {
@@ -405,7 +458,7 @@ async function exit() {
 }
 async function leaveCheck(operation: 'SAVE' | 'DISCARD') {
   const current = pair.value
-  if (!current || lifecycleBusy.value || lock.value === 'PENDING' || lock.value === 'SUBMITTING'
+  if (!current || hintBusy.value || lifecycleBusy.value || lock.value === 'PENDING' || lock.value === 'SUBMITTING'
       || lock.value === 'CHECKING' || retryBusy.value || progressBusy.value) return
   lifecycleBusy.value = true
   lifecycleMessage.value = ''
@@ -459,20 +512,45 @@ onUnmounted(() => {
   <article class="daily-check">
     <header class="project-actions">
       <h2>日常检验</h2>
-      <button type="button" class="secondary" :disabled="!['NONE', 'ACCEPTED', 'OTHER_ANSWER'].includes(lock)" @click="exit">返回项目</button>
+      <button type="button" class="secondary" :disabled="hintBusy || !['NONE', 'ACCEPTED', 'OTHER_ANSWER'].includes(lock)" @click="exit">返回项目</button>
     </header>
     <div class="check-grid" v-if="pair">
       <section aria-label="两点检验清单">
         <h3>检验清单</h3>
         <ol><li v-for="item in items" :key="item">{{ item }}</li></ol>
+        <p>共两项主问，每项最多追问 2 次；回答“不会”可直接转到下一项。</p>
+        <p>本地演示使用固定示例，请使用演示指南中的示例回答；系统不会自由理解任意答文。</p>
       </section>
+      <details v-if="pair.visible.reviews?.length && (checkFinished || lock === 'ACCEPTED')">
+        <summary>复核已评价的回答</summary>
+        <form class="project-actions" @submit.prevent="reviewLocal">
+          <label>选择回答<select v-model="reviewAnswer" required @change="reviewNotice = ''">
+            <option v-for="entry in pair.visible.reviews" :key="entry.answer" :value="entry.answer">{{ entry.prompt }} · {{ conclusions[entry.conclusion] }}</option>
+          </select></label>
+          <label>异议理由<input v-model="objection" required maxlength="300" /></label>
+          <button :disabled="progressBusy || !objection.trim() || !reviewAnswer || !connected">按固定规则重新核对</button>
+        </form>
+        <p class="notice" role="status">{{ reviewNotice || '本地演示会按原资料与评分要点复算，理由随复核记录保存。' }}</p>
+      </details>
       <section aria-label="当前题">
-        <p v-if="checkFinished" role="status">两题检验已完成</p>
+        <template v-if="checkFinished">
+          <h3 role="status">两题检验已完成</h3>
+          <p>点击「返回项目」，选择「保存并退出」，即可在历史中回看两题并编辑总结。</p>
+        </template>
+        <template v-else>
         <p v-if="!['NONE', 'CHECKING'].includes(lock)" class="check-time">本题用时 {{ (elapsed / 1000).toFixed(1) }} 秒</p>
         <p v-else-if="connected" class="check-time">作答计时 {{ (elapsed / 1000).toFixed(1) }} 秒</p>
         <p v-else class="check-time">计时暂停 · {{ (elapsed / 1000).toFixed(1) }} 秒</p>
+        <p v-if="pair.visible.followUpIndex">追问 {{ pair.visible.followUpIndex }} / 2</p>
         <h3>{{ pair.visible.questionText }}</h3>
-        <label v-if="pair.visible.input" for="daily-answer">文字作答</label>
+        <template v-if="lock === 'NONE' && pair.snapshot.session.presentation.phase === 'ANSWERING' && pair.visible.input?.kind === 'TEXT'">
+          <button v-if="pair.visible.hint?.state !== 'SHOWN'" class="secondary" type="button" :disabled="hintBusy || !connected || !ready" @click="showHint">{{ hintBusy ? '正在核对提示…' : '查看提示' }}</button>
+          <p v-if="!hintBusy && pair.visible.hint?.state === 'UNRESOLVED'" role="status">展示状态待核对，请重新查看提示。本题暂不计独立作答。</p>
+          <p v-else-if="!hintBusy && pair.visible.hint?.state === 'SHOWN'" role="status">已查看提示，本题计为辅助作答。</p>
+          <p v-else-if="!hintBusy" class="check-time">查看后本题计为辅助作答。</p>
+        </template>
+        <p v-if="hintText" ref="hintElement" class="feedback">{{ hintText }}</p>
+        <label v-if="pair.visible.input" for="daily-answer">{{ lock === 'ACCEPTED' ? '已提交的回答（只读）' : '文字作答' }}</label>
         <textarea v-if="pair.visible.input" id="daily-answer" :key="pair.snapshot.session.presentation.presentationId" ref="editor"
                   rows="6" maxlength="4000" v-model="text" :readonly="lock !== 'NONE' || pair.visible.input?.kind !== 'TEXT'" :disabled="!connected && lock === 'NONE'"
                   @compositionstart="composition = true" @compositionend="endComposition" @keydown="onKey" />
@@ -481,11 +559,11 @@ onUnmounted(() => {
           <p role="status">{{ saving || text !== saved ? '正在保存文字' : connected ? '文字已保存，可用 Ctrl+Enter 提交' : '待重连后继续' }}</p>
         </template>
         <template v-else-if="lock === 'ACCEPTED'">
-          <p role="status">回答已接收 · {{ accepted }} · {{ evaluationMessage || '正在核对评价状态' }}</p>
+          <p role="status">回答已接收 · {{ evaluationMessage || accepted || '正在核对评价状态' }}</p>
           <p v-if="pair.visible.feedback?.summary" class="feedback">{{ pair.visible.feedback.summary }}</p>
           <ul v-if="pair.visible.feedback?.findings?.length" class="feedback-list">
             <li v-for="(finding, index) in pair.visible.feedback.findings" :key="index">
-              <strong v-if="finding.title">{{ finding.title }}</strong> {{ finding.detail }}
+              <span class="finding-status">{{ findingLabel(finding.status) }}</span> <span v-if="finding.assistance" class="finding-status">{{ assistanceLabel(finding.assistance) }}</span> {{ finding.detail }}
             </li>
           </ul>
           <button v-if="pair.visible.currentAttempt?.retryable || pair.snapshot.session.currentAttempt?.retryable"
@@ -494,7 +572,7 @@ onUnmounted(() => {
           </button>
           <button v-if="pair.visible.allowedActions.includes('PROGRESS') || pair.snapshot.session.progressionPending"
                   type="button" aria-label="next-question" :disabled="progressBusy || retryBusy || retryReceiptPending" @click="nextQuestion">
-            {{ progressBusy ? '正在推进…' : '下一题' }}
+            {{ progressBusy ? '正在推进…' : pair.visible.willFollowUp ? '继续追问' : '下一题' }}
           </button>
         </template>
         <p v-else-if="lock === 'OTHER_ANSWER'" role="status">本稿未接收。同题已有另一份回答 · {{ accepted }}。返回项目将结束本次提交。</p>
@@ -506,15 +584,16 @@ onUnmounted(() => {
         </p>
         <p v-else-if="lock === 'CONFLICT'" role="status">当前题或稿件已变化，原提交保持锁定。</p>
         <p v-else role="status">{{ lock === 'SUBMITTING' ? '正在提交，原稿已锁定' : '正在核对接收结果，原稿已锁定' }}</p>
+        </template>
       </section>
     </div>
     <p v-else role="status">正在加载当前题…</p>
-    <p v-if="failure && lock === 'NONE'" class="notice" role="status">{{ failure }}</p>
+    <p v-if="failure && !checkFinished && ['NONE', 'ACCEPTED'].includes(lock)" class="notice" role="status">{{ failure }}</p>
     <section v-if="showExitChoices" class="feedback" aria-label="结束检验">
       <p>选择如何处理当前检验与未保存进度。</p>
-      <button type="button" :disabled="lifecycleBusy || !pair || !['NONE', 'ACCEPTED', 'OTHER_ANSWER'].includes(lock)"
+      <button type="button" :disabled="hintBusy || lifecycleBusy || !pair || !['NONE', 'ACCEPTED', 'OTHER_ANSWER'].includes(lock)"
               @click="leaveCheck('SAVE')">{{ lifecycleBusy ? '正在保存…' : '保存并退出' }}</button>
-      <button type="button" class="secondary" :disabled="lifecycleBusy || !pair || !['NONE', 'ACCEPTED', 'OTHER_ANSWER'].includes(lock)"
+      <button type="button" class="secondary" :disabled="hintBusy || lifecycleBusy || !pair || !['NONE', 'ACCEPTED', 'OTHER_ANSWER'].includes(lock)"
               @click="leaveCheck('DISCARD')">放弃并退出</button>
       <button type="button" class="secondary" :disabled="lifecycleBusy" @click="showExitChoices = false">继续检验</button>
       <p v-if="lifecycleMessage" role="status">{{ lifecycleMessage }}</p>

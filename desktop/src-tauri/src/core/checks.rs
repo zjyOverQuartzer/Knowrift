@@ -129,6 +129,34 @@ pub fn edit(
     core.material_request(&["sessions", &scope.session_id, "inputs"], &[], Some(body))
 }
 
+pub fn hint(
+    core: &CoreClient,
+    instance: &str,
+    scope: Scope,
+    key: &str,
+    hint_id: Option<String>,
+    state: &str,
+) -> Result<Value, String> {
+    must_match(core, instance)?;
+    let mut body = json!(scope);
+    body.as_object_mut()
+        .ok_or("INVALID_ARGUMENT")?
+        .remove("sessionId");
+    body["idempotencyKey"] = json!(key);
+    let endpoint = match state {
+        "REQUEST" => "hints",
+        "UNRESOLVED" | "SHOWN" => {
+            body["hintId"] = json!(hint_id.ok_or("INVALID_ARGUMENT")?);
+            body["state"] = json!(state);
+            body["channel"] = json!("TEXT");
+            body["occurredAtTickMs"] = json!(super::answers::tick());
+            "hint-deliveries"
+        }
+        _ => return Err("INVALID_ARGUMENT".into()),
+    };
+    core.material_request(&["sessions", &scope.session_id, endpoint], &[], Some(body))
+}
+
 fn must_match(core: &CoreClient, instance: &str) -> Result<(), String> {
     if core.identity().0 != instance {
         return Err("INSTANCE_EXPIRED".into());
@@ -220,6 +248,29 @@ pub fn retry_evaluation(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn review(
+    workspace: &Workspace,
+    instance: String,
+    project: String,
+    session: String,
+    draft: String,
+    content_version: u64,
+    prior: String,
+    reason: String,
+    answer: String,
+    key: String,
+) -> impl FnOnce() -> Result<Value, String> + use<> {
+    let send = workspace.check_sender();
+    move || {
+        send(
+            instance,
+            json!({"action":"review","projectId":project,"sessionId":session,
+        "draftId":draft,"expectedContentVersion":content_version,"prior":prior,"reason":reason,
+        "answerId":answer,"idempotencyKey":key}),
+        )
+    }
+}
+
 pub fn progress(
     workspace: &Workspace,
     instance: String,
