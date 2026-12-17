@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Jar,
     [Parameter(Mandatory)][string]$Java,
     [Parameter(Mandatory)][string]$Sample,
+    [string]$LabSamples,
+    [string]$RetrievalSamples,
     [Parameter(Mandatory)][string]$OutputDirectory
 )
 $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -23,9 +25,20 @@ Copy-Item -LiteralPath $exePath -Destination (Join-Path $package 'knowrift.exe')
 Copy-Item -LiteralPath $jarPath -Destination (Join-Path $package 'knowrift-core.jar')
 Copy-Item -LiteralPath $samplePath -Destination (Join-Path $package '同名资料.md')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '快速演示.md') -Destination $package
+[IO.File]::WriteAllText((Join-Path $package '栈.md'), "# 栈`n`n栈按后进先出的顺序取出元素。", [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $package '栈与队列.md'), "# 栈`n`n栈按后进先出的顺序取出元素。`n`n# 队列`n`n普通队列按先进先出的顺序取出元素。", [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start-Knowrift-Demo.cmd') -Destination $package
 $utf8 = [Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllText((Join-Path $package 'dev-java.txt'), $javaPath + [Environment]::NewLine, $utf8)
+if ($RetrievalSamples) {
+    Copy-Item -LiteralPath (Join-Path $RetrievalSamples 'K01.md') -Destination (Join-Path $package '分数与加法.md')
+    Copy-Item -LiteralPath (Join-Path $RetrievalSamples 'K02.md') -Destination (Join-Path $package '团队讨论.md')
+}
+if ($LabSamples) {
+    foreach ($name in @('D02.pdf','D03.pdf','D04.docx','D05.doc')) {
+        Copy-Item -LiteralPath (Join-Path $LabSamples $name) -Destination $package
+    }
+}
 $manifest = Get-ChildItem -LiteralPath $package -File | Sort-Object Name | ForEach-Object {
     '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
 }

@@ -26,4 +26,6 @@
 | [workers](workers) | Python 离线样例及帧检查，预留独立计算进程入口 |
 | [scripts](scripts) | 环境检查、构建、测试、输入摘要和依赖清单 |
 
-[开发说明](docs/development/开发环境与构建说明.md) · [依赖与许可](docs/development/工具链与依赖清单.md) · [M0-01 验证记录](docs/development/M0-01工程初始化与验证记录.md) · [冻结开发计划](docs/plan_docs/知隙软件开发计划_V1.0.md)
+[精简开发计划 V1.1](docs/plan_docs/知隙软件开发计划_V1.1_精简版.md) · [推进台账](docs/development/M0-M3推进与验收台账.md) · [冻结开发计划 V1.0](docs/plan_docs/知隙软件开发计划_V1.0.md)
+
+[开发说明](docs/development/开发环境与构建说明.md) · [依赖与许可](docs/development/工具链与依赖清单.md) · [M0-01 验证记录](docs/development/M0-01工程初始化与验证记录.md)
