@@ -23,12 +23,14 @@ final class WorkspaceMaterials implements Materials {
     private static final JsonMapper JSON = new JsonMapper();
     private final WorkspaceDatabase db;
     private final ImportFiles files;
+    private final LocalIndex index;
     private final ScheduledExecutorService worker;
     private final Map<String, Integer> retryCounts = new LinkedHashMap<>();
     private long lastQueueRow;
 
     WorkspaceMaterials(WorkspaceDatabase db, Path path, String instance, String token) {
         this.db = db;
+        this.index=new LocalIndex(db,path);
         this.files = new ImportFiles(path, instance, token, JSON);
         try {
             files.recover(new java.util.HashSet<>(read(c -> list(c, "SELECT revision_id FROM material_import_task"))));
@@ -113,11 +115,11 @@ final class WorkspaceMaterials implements Materials {
         try {
             activeJob = read(c -> {
                 try (var q = query(c, """
-                        SELECT task_id,project_id,revision_id,byte_count,source_hash,rowid FROM material_import_task
+                        SELECT task_id,project_id,revision_id,byte_count,source_hash,rowid,display_name FROM material_import_task
                         WHERE state='QUEUED' AND rowid>? ORDER BY rowid LIMIT 1
                         """, lastQueueRow); var row = q.executeQuery()) {
                     return row.next() ? new Job(row.getString(1), row.getString(2), row.getString(3),
-                            row.getInt(4), row.getString(5), row.getLong(6)) : null;
+                            row.getInt(4), row.getString(5), row.getLong(6), row.getString(7)) : null;
                 }
             });
             if (activeJob == null) {
@@ -133,7 +135,13 @@ final class WorkspaceMaterials implements Materials {
             }
             ImportFiles.Parsed parsed;
             try {
-                parsed = ImportFiles.parse(files.readManaged(current.revision, current.size, current.hash));
+                var bytes = files.readManaged(current.revision, current.size, current.hash);
+                try {
+                    parsed = LocalModels.parse(current.name, bytes);
+                } catch (IOException model) {
+                    if (!LocalModels.document(current.name)) throw model;
+                    parsed = new ImportFiles.Parsed("",List.of(),"MINERU_UNAVAILABLE");
+                }
             } catch (java.nio.charset.CharacterCodingException invalidEncoding) {
                 parsed = new ImportFiles.Parsed("", List.of(), "INVALID_UTF8_MARKDOWN");
             } catch (IOException invalidCopy) {
@@ -147,7 +155,7 @@ final class WorkspaceMaterials implements Materials {
                 }
                 var state = "FAILED";
                 if (!published.fragments().isEmpty()) {
-                    var version = "markdown-v1";
+                    var version = LocalModels.document(job.name) ? "mineru-4.3" : "markdown-v1";
                     update(c, """
                             INSERT INTO material_revision(project_id,revision_id,document_id,source_version,
                                 parse_version,chunk_version,scope_hash,fragment_count) VALUES (?,?,?,?,?,?,?,?)
@@ -165,7 +173,7 @@ final class WorkspaceMaterials implements Materials {
                                 fragmentId, locator, ImportFiles.sha(body.getBytes(StandardCharsets.UTF_8)), fragmentId);
                         update(c, "INSERT INTO material_fragment_text VALUES (?,?,?,?,?,?,?,?)", job.project,
                                 job.revision, fragmentId, ordinal++, "[]",
-                                fragment.lineStart(), fragment.lineEnd(), "");
+                                fragment.lineStart(), fragment.lineEnd(), ordinal==1 && LocalModels.document(job.name) ? published.text() : "");
                     }
                     update(c, "UPDATE material_revision SET state='READY' WHERE project_id=? AND revision_id=?",
                             job.project, job.revision);
@@ -231,8 +239,152 @@ final class WorkspaceMaterials implements Materials {
     }
 
     @Override
+    public Object search(String project, long scopeVersion, String text, int limit) {
+        if (text == null || text.isBlank() || text.length() > 500 || limit < 1 || limit > 20)
+            throw new Rejected(400, "INVALID_REQUEST", "EDIT");
+        var terms = new java.util.LinkedHashSet<>(tokens(text));
+        if (terms.isEmpty()) throw new Rejected(400, "INVALID_REQUEST", "EDIT");
+        var snapshot = read(c -> {
+            if (version(c,project)!=scopeVersion)
+                throw stale();
+            var docs = new ArrayList<SearchDoc>();
+            var sourceCache = new java.util.HashMap<String,String>();
+            try (var q = query(c, """
+                    SELECT t.revision_id,t.byte_count,t.source_hash,t.display_name,f.fragment_id,f.locator,
+                           f.content_hash,b.line_start,b.line_end
+                    FROM material_project_scope_member m
+                    JOIN material_revision r USING(project_id,revision_id)
+                    JOIN material_import_task t USING(project_id,revision_id)
+                    JOIN material_fragment f USING(project_id,revision_id)
+                    JOIN material_fragment_text b USING(project_id,revision_id,fragment_id)
+                    WHERE m.project_id=? AND m.scope_version=? AND r.state='READY' AND t.state IN ('SUCCEEDED','PARTIAL')
+                    ORDER BY m.ordinal,b.ordinal
+                    """, project, scopeVersion); var rows = q.executeQuery()) {
+                while (rows.next()) {
+                    var original = sourceCache.get(rows.getString(1));
+                    if (original == null) {
+                        original = content(c,files,project,rows.getString(1),rows.getInt(2),rows.getString(3));
+                        sourceCache.put(rows.getString(1), original);
+                    }
+                    var locator = JSON.readTree(rows.getString(6));
+                    int start = locator.path("start").asInt(-1), end = locator.path("end").asInt(-1);
+                    if (start < 0 || end <= start || end > original.length()) throw unavailable();
+                    var body = original.substring(start, end);
+                    if (!ImportFiles.sha(body.getBytes(StandardCharsets.UTF_8)).equals(rows.getString(7))) throw unavailable();
+                    docs.add(new SearchDoc(rows.getString(1), rows.getString(4), rows.getString(5),
+                            rows.getInt(8), rows.getInt(9), body, Map.of(),0));
+                }
+            } catch (IOException | tools.jackson.core.JacksonException damaged) {
+                throw unavailable();
+            }
+            return docs;
+        });
+        var documents = new LinkedHashMap<String,List<String>>();
+        for (var doc:snapshot) documents.computeIfAbsent(doc.revision,k->new ArrayList<>()).add(doc.body);
+        var docs = new ArrayList<SearchDoc>();
+        for (var group:documents.entrySet()) {
+            for(var data:index.keywords(project,group.getKey(),group.getValue())) {
+                var doc=snapshot.get(docs.size());
+                docs.add(new SearchDoc(doc.revision,doc.name,doc.fragment,doc.lineStart,doc.lineEnd,doc.body,data.tf(),data.length()));
+            }
+        }
+        var result = rank(project,documents,docs,text,terms,scopeVersion,limit);
+        if (read(c -> version(c,project)) != scopeVersion) throw stale();
+        return result;
+    }
+
+    static Map<SearchDoc,Double> bm25(List<SearchDoc> docs,java.util.Set<String> terms) {
+            var df = new java.util.HashMap<String,Integer>();
+            for (var term : terms) for (var doc : docs) if (doc.tf.containsKey(term)) df.merge(term, 1, Integer::sum);
+            double average = docs.stream().mapToInt(d -> d.length).average().orElse(1.0);
+            var keywords = new java.util.LinkedHashMap<SearchDoc,Double>();
+            for (var doc : docs) {
+                double score = 0;
+                for (var term : terms) {
+                    int tf = doc.tf.getOrDefault(term, 0), n = df.getOrDefault(term, 0);
+                    if (tf == 0) continue;
+                    double idf = Math.log(1.0 + (docs.size() - n + 0.5) / (n + 0.5));
+                    score += idf * (tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * doc.length / average));
+                }
+                if (score > 0) keywords.put(doc,score);
+            }
+            return keywords;
+    }
+
+    static Map<SearchDoc,Double> cosine(List<SearchDoc> docs,double[][] vectors) {
+                var semantic = new java.util.LinkedHashMap<SearchDoc,Double>();
+                for (int i=0;i<docs.size();i++) {
+                    double sim=0;
+                    for (int j=0;j<1024;j++) sim+=vectors[0][j]*vectors[i+1][j];
+                    semantic.put(docs.get(i),sim);
+                }
+                return semantic;
+    }
+
+    static void fuse(Map<SearchDoc,Double> scores, Map<SearchDoc,Double> combined) {
+        var top = scores.entrySet().stream().sorted(Map.Entry.<SearchDoc,Double>comparingByValue().reversed())
+                .limit(10).toList();
+        for (int i=0;i<top.size();i++) combined.merge(top.get(i).getKey(),1.0/(61+i),Double::sum);
+    }
+
+    private Object rank(String project,Map<String,List<String>> documents,List<SearchDoc> docs,String text,java.util.Set<String> terms,long scopeVersion,int limit) {
+            var keywords = bm25(docs,terms);
+            var scores = new java.util.LinkedHashMap<SearchDoc,Double>();
+            var gaps = new ArrayList<String>();
+            boolean hybrid = false;
+            if (!docs.isEmpty()) try {
+                var vectors = index.vectors(project,text,documents);
+                var semantic = cosine(docs,vectors);
+                fuse(keywords,scores);
+                fuse(semantic,scores);
+                hybrid = true;
+            } catch (IOException failure) {
+                gaps.add("本地向量模型不可用，仅显示关键词结果");
+                scores.putAll(keywords);
+            }
+            if (keywords.isEmpty()) gaps.add("没有关键词命中，请核对原文");
+            String engine = hybrid ? "BM25 + BGE-M3" : "BM25";
+            var results = scores.entrySet().stream().sorted(Map.Entry.<SearchDoc,Double>comparingByValue().reversed())
+                    .limit(Math.min(limit,5)).map(entry -> {
+                        var doc=entry.getKey();
+                        String snippet=doc.body.length()<=500?doc.body:doc.body.substring(0,prefixLength(doc.body,0,500));
+                        return Map.of("revisionId",doc.revision,"displayName",doc.name,"fragmentId",doc.fragment,
+                                "lineStart",doc.lineStart,"lineEnd",doc.lineEnd,"snippet",snippet,"score",entry.getValue(),"engine",engine);
+                    }).toList();
+            return Map.of("scopeVersion",scopeVersion,"mode",hybrid?"HYBRID":"KEYWORD_ONLY","engine",engine,
+                    "results",results,"gaps",gaps);
+    }
+
+    static List<String> tokens(String text) {
+        var result = new ArrayList<String>();
+        var matcher = java.util.regex.Pattern.compile("[\\p{IsHan}]+|[\\p{L}\\p{N}_]+", java.util.regex.Pattern.UNICODE_CHARACTER_CLASS).matcher(text.toLowerCase(java.util.Locale.ROOT));
+        while (matcher.find()) {
+            String run = matcher.group();
+            int[] points = run.codePoints().toArray();
+            if (run.codePoints().allMatch(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN)) {
+                for (int i=0;i<points.length;i++) {
+                    result.add(new String(points,i,1));
+                    if (i+1<points.length) result.add(new String(points,i,2));
+                }
+            } else result.add(run);
+        }
+        return result;
+    }
+
+    static Map<String,Integer> frequencies(List<String> tokens) {
+        var values = new java.util.HashMap<String,Integer>();
+        for (var token : tokens) values.merge(token,1,Integer::sum);
+        return values;
+    }
+
+    @Override
     public Result selectScope(String project, String key, long expected, List<String> revisions) {
-        return write((c, now) -> once(c, "selectScope", project, key, List.of(expected, revisions), 201, 200, () -> {
+        return reviseGraph(project,key,expected,revisions,null);
+    }
+
+    @Override
+    public Result reviseGraph(String project,String key,long expected,List<String> revisions,GraphEdit change) {
+        return write((c, now) -> once(c, "selectScope", project, key, change==null ? List.of(expected,revisions) : List.of(expected,revisions,change), 201, 200, () -> {
             if (version(c, project) != expected) throw stale();
             for (var revision : revisions) {
                 var state = first(c, """
@@ -246,9 +398,31 @@ final class WorkspaceMaterials implements Materials {
                 }
             }
             var next = Math.addExact(expected, 1);
-            update(c, "INSERT INTO material_project_scope VALUES (?,?,?)", project, next, id());
-            for (int i = 0; i < revisions.size(); i++) {
-                update(c, "INSERT INTO material_project_scope_member VALUES (?,?,?,?)", project, next, revisions.get(i), i);
+            var gid = id();
+            var inputs = new ArrayList<StudyGraph.Node>();
+            var bodies = new LinkedHashMap<String,String>();
+            for (var revision : revisions) {
+                try (var q=query(c,"""
+                        SELECT t.display_name,t.byte_count,t.source_hash,b.fragment_id,b.heading_path,f.locator,f.content_hash
+                        FROM material_import_task t JOIN material_fragment_text b USING(project_id,revision_id)
+                        JOIN material_fragment f USING(project_id,revision_id,fragment_id)
+                        WHERE t.project_id=? AND t.revision_id=? AND b.ordinal=0
+                        """,project,revision);var row=q.executeQuery()) {
+                    if(!row.next()) throw unavailable();
+                    var source=content(c,files,project,revision,row.getInt(2),row.getString(3));
+                    var locator=JSON.readTree(row.getString(6));
+                    var body=source.substring(locator.path("start").asInt(),locator.path("end").asInt());
+                    if(!ImportFiles.sha(body.getBytes(StandardCharsets.UTF_8)).equals(row.getString(7))) throw unavailable();
+                    var headings=previewHeadings(source,locator.path("titles"),row.getString(5));
+                    var label=headings.isEmpty() || LocalModels.document(row.getString(1)) ? row.getString(1) : headings.get(0);
+                    inputs.add(new StudyGraph.Node(revision,label,0,row.getString(4),"EXTRACTED"));
+                    bodies.put(revision,body);
+                } catch(IOException ex) { throw unavailable(); }
+            }
+            var order=StudyGraph.publish(c,project,gid,now,inputs,change,bodies);
+            update(c, "INSERT INTO material_project_scope VALUES (?,?,?)", project, next, gid);
+            for (int i = 0; i < order.size(); i++) {
+                update(c, "INSERT INTO material_project_scope_member VALUES (?,?,?,?)", project, next, order.get(i), i);
             }
             if (update(c, "UPDATE material_project_scope_current SET scope_version=? WHERE project_id=? AND scope_version=?",
                     next, project, expected) != 1) throw stale();
@@ -275,7 +449,7 @@ final class WorkspaceMaterials implements Materials {
                 ) ORDER BY t.rowid
                 """, project, version);
         // Mastery belongs to the later assessment workflow.
-        return new Scope(version, ready, pending, excluded, 0, ready.size(), reference);
+        return new Scope(version, ready, pending, excluded, 0, ready.size(), reference,StudyGraph.read(c,project,reference));
     }
 
     @Override
@@ -297,7 +471,7 @@ final class WorkspaceMaterials implements Materials {
                 displayName = row.getString(1);
                 reason = row.getString(4);
                 try {
-                    source = ImportFiles.decode(files.readManaged(revision, row.getInt(2), row.getString(3)));
+                    source = content(c,files,project,revision,row.getInt(2),row.getString(3));
                 } catch (IOException invalidCopy) {
                     throw unavailable();
                 }
@@ -349,6 +523,16 @@ final class WorkspaceMaterials implements Materials {
         });
     }
 
+    static String content(Connection c, ImportFiles files, String project, String revision, int size, String hash)
+            throws SQLException, IOException {
+        var bytes=files.readManaged(revision,size,hash);
+        var text=first(c,"""
+                SELECT b.body FROM material_fragment_text b JOIN material_revision r USING(project_id,revision_id)
+                WHERE b.project_id=? AND b.revision_id=? AND b.ordinal=0 AND r.parse_version='mineru-4.3'
+                """,project,revision);
+        return text==null ? ImportFiles.decode(bytes) : text;
+    }
+
     private static int prefixLength(String text, int start, int limit) {
         int end = Math.min(text.length(), start + limit);
         if (end < text.length() && Character.isLowSurrogate(text.charAt(end))) end--;
@@ -395,7 +579,7 @@ final class WorkspaceMaterials implements Materials {
     private static Rejected missing() { return new Rejected(404, "RESOURCE_NOT_FOUND", "STOP"); }
     private static Rejected stale() { return new Rejected(409, "STALE_VERSION", "REFRESH_STATE"); }
 
-    private static PreparedStatement query(Connection c, String sql, Object... values) throws SQLException {
+    static PreparedStatement query(Connection c, String sql, Object... values) throws SQLException {
         var statement = c.prepareStatement(sql);
         try {
             for (int i = 0; i < values.length; i++) statement.setObject(i + 1, values[i]);
@@ -406,11 +590,11 @@ final class WorkspaceMaterials implements Materials {
         }
     }
 
-    private static int update(Connection c, String sql, Object... values) throws SQLException {
+    static int update(Connection c, String sql, Object... values) throws SQLException {
         try (var statement = query(c, sql, values)) { return statement.executeUpdate(); }
     }
 
-    private static String first(Connection c, String sql, Object... values) throws SQLException {
+    static String first(Connection c, String sql, Object... values) throws SQLException {
         try (var statement = query(c, sql, values); var rows = statement.executeQuery()) {
             return rows.next() ? rows.getString(1) : null;
         }
@@ -480,5 +664,7 @@ final class WorkspaceMaterials implements Materials {
         files.clearKey();
     }
 
-    private record Job(String task, String project, String revision, int size, String hash, long row) {}
+    private record Job(String task, String project, String revision, int size, String hash, long row,String name) {}
+    record SearchDoc(String revision, String name, String fragment, int lineStart, int lineEnd,
+                             String body, Map<String,Integer> tf, int length) {}
 }

@@ -53,7 +53,7 @@ final class ImportFiles {
         }
         var manifest = json.readValue(data, Manifest.class);
         if (!project.equals(manifest.projectId()) || manifest.displayName() == null
-                || !manifest.displayName().toLowerCase(java.util.Locale.ROOT).matches(".+\\.(md|markdown)")
+                || !manifest.displayName().toLowerCase(java.util.Locale.ROOT).matches(".+\\.(md|markdown|pdf|doc|docx)")
                 || manifest.displayName().contains("/") || manifest.displayName().contains("\\")
                 || manifest.byteCount() < 1 || manifest.byteCount() > MAX_BYTES
                 || manifest.sha256() == null || !manifest.sha256().matches("[0-9a-f]{64}")) {

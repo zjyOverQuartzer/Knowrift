@@ -17,7 +17,7 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::FILE_SHARE_READ,
     UI::Controls::Dialogs::{
-        CommDlgExtendedError, GetOpenFileNameW, OFN_DONTADDTORECENT, OFN_EXPLORER,
+        CommDlgExtendedError, GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_DONTADDTORECENT, OFN_EXPLORER,
         OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     },
 };
@@ -145,12 +145,12 @@ struct Manifest<'a> {
     sha256: String,
 }
 
-fn picker(owner: isize) -> Result<Option<PathBuf>, String> {
+fn picker(owner: isize) -> Result<Option<Vec<PathBuf>>, String> {
     let mut buffer = vec![0u16; 32768];
-    let filter: Vec<u16> = "Markdown (*.md;*.markdown)\0*.md;*.markdown\0\0"
+    let filter: Vec<u16> = "资料 (*.md;*.markdown;*.pdf;*.doc;*.docx)\0*.md;*.markdown;*.pdf;*.doc;*.docx\0\0"
         .encode_utf16()
         .collect();
-    let title: Vec<u16> = "选择 Markdown 资料\0".encode_utf16().collect();
+    let title: Vec<u16> = "选择学习资料\0".encode_utf16().collect();
     let mut config: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     config.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     config.hwndOwner = owner as HWND;
@@ -158,7 +158,7 @@ fn picker(owner: isize) -> Result<Option<PathBuf>, String> {
     config.lpstrTitle = title.as_ptr();
     config.lpstrFile = buffer.as_mut_ptr();
     config.nMaxFile = buffer.len() as u32;
-    config.Flags = OFN_EXPLORER
+    config.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT
         | OFN_FILEMUSTEXIST
         | OFN_PATHMUSTEXIST
         | OFN_NOCHANGEDIR
@@ -171,11 +171,18 @@ fn picker(owner: isize) -> Result<Option<PathBuf>, String> {
             Err("FILE_PICKER_UNAVAILABLE".into())
         };
     }
-    let end = buffer
-        .iter()
-        .position(|value| *value == 0)
-        .ok_or("FILE_PICKER_UNAVAILABLE")?;
-    Ok(Some(OsString::from_wide(&buffer[..end]).into()))
+    let mut parts = buffer.split(|x| *x == 0).take_while(|s| !s.is_empty())
+        .map(|s| PathBuf::from(OsString::from_wide(s)));
+    let first = parts.next().ok_or("FILE_PICKER_UNAVAILABLE")?;
+    let mut paths = Vec::new();
+    for file in parts {
+        if file.components().count() != 1 || file.file_name().is_none() {
+            return Err("INVALID_ARGUMENT".into());
+        }
+        paths.push(first.join(file));
+    }
+    if paths.is_empty() { paths.push(first); }
+    Ok(Some(paths))
 }
 
 fn digest(bytes: &[u8], key: Option<&[u8]>) -> Result<String, String> {
@@ -223,7 +230,7 @@ pub fn pick_and_import(
     owner: isize,
     project: &str,
     pending: &mut PendingImports,
-) -> Result<Option<Imported>, String> {
+) -> Result<Option<Value>, String> {
     let workspace = fs::canonicalize(directory).map_err(|_| "MANAGED_COPY_UNAVAILABLE")?;
     let receipt_dir = workspace.join("material-intents");
     fs::create_dir_all(&receipt_dir).map_err(|_| "IMPORT_JOURNAL_UNAVAILABLE")?;
@@ -247,13 +254,29 @@ pub fn pick_and_import(
         pending.0.insert(project.into(), intent);
     }
     if pending.0.contains_key(project) {
-        return pending.confirm(core, project);
+        return Ok(Some(json!({"tasks":[pending.confirm(core, project)?],"failed":[]})));
     }
     // The project is checked before opening the native dialog and again by Java on import.
     core.material_request(&["projects", project, "scope"], &[], None)?;
-    let Some(path) = picker(owner)? else {
-        return Ok(None);
-    };
+    let Some(paths) = picker(owner)? else { return Ok(None); };
+    let mut tasks = Vec::new();
+    let mut failed = Vec::new();
+    for path in paths {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if pending.0.contains_key(project) {
+            failed.push(name);
+            continue;
+        }
+        match import_path(core, &workspace, project, pending, receipt_path.clone(), path) {
+            Ok(Some(task)) => tasks.push(task),
+            _ => failed.push(name),
+        }
+    }
+    Ok(Some(json!({"tasks":tasks, "failed":failed})))
+}
+
+fn import_path(core: &CoreClient, workspace: &Path, project: &str, pending: &mut PendingImports,
+               receipt_path: PathBuf, path: PathBuf) -> Result<Option<Imported>, String> {
     let name = path
         .file_name()
         .and_then(|part| part.to_str())
@@ -262,7 +285,7 @@ pub fn pick_and_import(
         .extension()
         .and_then(|part| part.to_str())
         .is_some_and(|part| {
-            part.eq_ignore_ascii_case("md") || part.eq_ignore_ascii_case("markdown")
+            matches!(part.to_ascii_lowercase().as_str(),"md"|"markdown"|"pdf"|"doc"|"docx")
         })
     {
         return Err("UNSUPPORTED_FILE_TYPE".into());
@@ -355,16 +378,15 @@ pub fn select(
     project: &str,
     current: u64,
     keys: Vec<String>,
+    graph_edit: Option<Value>,
     key: String,
 ) -> Result<Value, String> {
-    core.material_request(
-        &["projects", project, "scope"],
-        &[],
-        Some(json!({
-            "projectId": project, "expectedScopeVersion": current,
-            "materialRevisionIds": keys, "idempotencyKey": key
-        })),
-    )
+    let mut body = json!({
+        "projectId": project, "expectedScopeVersion": current,
+        "materialRevisionIds": keys, "idempotencyKey": key
+    });
+    if let Some(edit) = graph_edit { body["graphEdit"] = edit; }
+    core.material_request(&["projects", project, "scope"], &[], Some(body))
 }
 
 pub fn task(core: &CoreClient, project: &str, task: &str) -> Result<Value, String> {
@@ -388,6 +410,12 @@ pub fn original(
         query.push(("page", page));
     }
     core.material_request(&["projects", project, "materials", revision], &query, None)
+}
+
+pub fn search(core: &CoreClient, project: &str, version: u64, text: String) -> Result<Value, String> {
+    let version = version.to_string();
+    core.material_request(&["projects", project, "search"],
+        &[("scopeVersion", version.as_str()), ("q", text.as_str()), ("limit", "8")], None)
 }
 
 #[cfg(test)]

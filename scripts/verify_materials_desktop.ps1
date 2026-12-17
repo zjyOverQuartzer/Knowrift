@@ -6,6 +6,9 @@ param(
     [switch]$EvaluationRun,
     [switch]$SaveAndHistory,
     [switch]$VerifySummary,
+    [switch]$VerifyLocalFeedback,
+    [switch]$VerifyHints,
+    [switch]$VerifyHybrid,
     [string]$SyntheticMarkdown,
     [switch]$VerifyReconciliation,
     [switch]$SubmitAnswer
@@ -58,6 +61,7 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 $originalFixture = $env:KNOWRIFT_DEV_CHECK_FIXTURE
 $originalFaults = $env:KNOWRIFT_DEV_ANSWER_FAULTS
 $originalEvaluationFaults = $env:KNOWRIFT_DEV_EVALUATION_FAULTS
+if ($VerifyHints) { $VerifyLocalFeedback = $true; $VerifySummary = $true; $SaveAndHistory = $true }
 if ($SaveAndHistory) { $EvaluationRun = $true }
 if ($VerifySummary -and !$SaveAndHistory) { throw 'VerifySummary requires SaveAndHistory' }
 if ($EvaluationRun) { $SubmitAnswer = $true }
@@ -87,8 +91,8 @@ function Get-KnowriftWindow {
         [System.Windows.Automation.AutomationElement]::FromHandle($script:app.MainWindowHandle)
     }
 }
-function Wait-KnowriftUi ([scriptblock]$Find, [string]$Label) {
-    $until = [datetime]::UtcNow.AddSeconds(22)
+function Wait-KnowriftUi ([scriptblock]$Find, [string]$Label, [int]$Seconds = 22) {
+    $until = [datetime]::UtcNow.AddSeconds($Seconds)
     do {
         try {
             $value = & $Find
@@ -156,10 +160,10 @@ function Get-KnowriftReadyMaterials {
     }
 }
 function Select-KnowriftFile ([string]$File, [int]$Count) {
-    Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '选择 Markdown 文件' } 'import command')
+    Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '选择学习资料（可多选）' } 'import command')
     $dialog = Wait-KnowriftUi {
         Get-KnowriftElements ([System.Windows.Automation.AutomationElement]::RootElement) | Where-Object {
-            $_.Current.ProcessId -eq $script:app.Id -and $_.Current.Name -eq '选择 Markdown 资料' -and
+            $_.Current.ProcessId -eq $script:app.Id -and $_.Current.Name -eq '选择学习资料' -and
             $_.Current.ClassName -eq '#32770'
         } | Select-Object -First 1
     } 'native file picker'
@@ -169,7 +173,7 @@ function Select-KnowriftFile ([string]$File, [int]$Count) {
         throw 'Unable to submit the filename through native dialog controls'
     }
     $null = Wait-KnowriftUi {
-        (Find-KnowriftButton '选择 Markdown 文件') -and (@(Get-KnowriftReadyMaterials).Count -eq $Count)
+        (Find-KnowriftButton '选择学习资料（可多选）') -and (@(Get-KnowriftReadyMaterials).Count -eq $Count)
     } "publication of sample $Count"
 }
 function Confirm-KnowriftOriginal ([string]$Image) {
@@ -197,9 +201,11 @@ try {
             $_.Current.Name -like '*项目名称*'
         } | Select-Object -First 1
     } 'project name field'
+    if ($VerifySummary) { Save-KnowriftScreen '00-workspace.png' }
     $inputField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($project)
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '创建项目' } 'create project')
     Select-KnowriftFile $first 1
+    if ($VerifySummary) { Save-KnowriftScreen '00-imported.png' }
     if ($DailyCheck) {
         . (Join-Path $PSScriptRoot 'verify_check_desktop.ps1')
         return
