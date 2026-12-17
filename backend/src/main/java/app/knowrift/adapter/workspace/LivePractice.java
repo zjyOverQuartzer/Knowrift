@@ -8,13 +8,18 @@ import app.knowrift.agent.port.SourceEvidence;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /** One ordered practice per scope. The first item retains the original single-question key. */
 final class LivePractice {
@@ -26,6 +31,7 @@ final class LivePractice {
     private final SourceReader sources;
     private final Path ledger;
     private final Sender sender;
+    private final Path summaries;
 
     interface Sender {
         DeepSeekFlash.Reply send(String credential, String prompt) throws IOException;
@@ -41,6 +47,7 @@ final class LivePractice {
         this.sources = sources;
         this.ledger = ledger;
         this.sender = sender;
+        this.summaries = db.workspaceDirectory().resolve("summaries");
     }
 
     Map<String,Object> run(JsonNode frame) throws SQLException {
@@ -56,7 +63,7 @@ final class LivePractice {
 
     static boolean local(String action) {
         return switch (action) {
-            case "history", "review", "preview", "draft", "edit", "rollback-review", "save-review" -> true;
+            case "history", "review", "preview", "draft", "edit", "rollback-review", "save-review", "decline" -> true;
             default -> false;
         };
     }
@@ -114,8 +121,12 @@ final class LivePractice {
         if(pointsReceipt==null) {
             var points=ShortMarkdownCheck.extractAll(port,source.markdown());
             var values=JSON.createArrayNode();
-            for(var point:points) values.addObject().put("title",point.title()).put("start",point.evidence().start())
-                    .put("end",point.evidence().end()).put("quote",point.evidence().quote());
+            for(var point:points) {
+                int start=source.start()+point.evidence().start(), end=source.start()+point.evidence().end();
+                if(start<0||end<=start||end>source.end())throw new IllegalArgumentException("POINT_OUT_OF_SOURCE");
+                values.addObject().put("title",point.title()).put("start",start)
+                    .put("end",end).put("quote",point.evidence().quote());
+            }
             pointsReceipt=JSON.createObjectNode().set("points",values);
             var savedPoints=pointsReceipt;
             db.write((c,now)->{WorkspaceChecks.saveReceipt(c,"practice.points",project,stableKey,
@@ -176,8 +187,9 @@ final class LivePractice {
         try (var c = db.connect(); var sql = c.prepareStatement("""
                 SELECT s.scope_ref,s.scope_version,s.scope_version=current.scope_version,q.response_json
                 FROM material_project_scope s JOIN material_project_scope_current current USING(project_id)
-                JOIN material_command_receipt q ON q.project_key=s.project_id AND q.operation_key=s.scope_ref
-                WHERE s.project_id=? AND q.operation='practice.question'
+                LEFT JOIN material_command_receipt q ON q.project_key=s.project_id AND q.operation_key=s.scope_ref AND q.operation='practice.question'
+                WHERE s.project_id=? AND (q.operation IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM material_command_receipt ps WHERE ps.project_key=s.project_id AND ps.operation='practice.session' AND ps.operation_key=s.scope_ref))
                 ORDER BY s.scope_version DESC LIMIT 21 OFFSET ?
                 """)) {
             sql.setString(1,project);
@@ -185,9 +197,34 @@ final class LivePractice {
             try (var rows = sql.executeQuery()) {
                 while (rows.next()) {
                     if (items.size() == 20) return Map.of("items",items,"more",true);
-                    var first = JSON.readTree(rows.getString(4));
+                    JsonNode first = rows.getString(4) == null ? null : JSON.readTree(rows.getString(4));
                     String scope = rows.getString(1);
-                    int total = first.path("total").asInt(1), done = 0, correct = 0, fixed = 0, corrections = 0, retested = 0, retestCorrect = 0, followUps = 0;
+                    int total = first == null ? 0 : first.path("total").asInt(1);
+                    var session = stored(c,project,scope,"session");
+                    if (session != null) {
+                        String sid = field(session,"sessionId");
+                        var aggregate = canonicalAggregate(c,project,scope,sid,total);
+                        int counted = ((Number)aggregate.get("items")).intValue();
+                        int planned = total > 0 ? total : Math.max(1,counted);
+                        var entry = new LinkedHashMap<String,Object>();
+                        String canonicalTitle=String.valueOf(aggregate.get("title"));
+                        if (canonicalTitle.isEmpty() && first != null) canonicalTitle=field(first,"title");
+                        entry.put("scopeRef",scope);
+                        entry.put("version",rows.getInt(2));
+                        entry.put("current",rows.getBoolean(3));
+                        entry.put("total",planned);
+                        entry.put("done",aggregate.get("done"));
+                        entry.put("correct",aggregate.get("correct"));
+                        entry.put("fixed",aggregate.get("fixed"));
+                        entry.put("title",canonicalTitle);
+                        entry.put("retested",aggregate.get("retested"));
+                        entry.put("retestCorrect",aggregate.get("retestCorrect"));
+                        entry.put("metrics",aggregate.get("metrics"));
+                        items.add(entry);
+                        continue;
+                    }
+                    if (first == null) throw new IllegalArgumentException();
+                    int done = 0, correct = 0, fixed = 0, corrections = 0, retested = 0, retestCorrect = 0, followUps = 0;
                     if (total < 1) throw new IllegalArgumentException();
                     while (done < total) {
                         var result = stored(c,project,itemKey(scope,done),"result");
@@ -245,6 +282,7 @@ final class LivePractice {
         view.put("reassessment",stored(c,project,key,"reassessment"));
         view.put("retestQuestion",stored(c,project,key,"retestQuestion"));
         view.put("retestResult",stored(c,project,key,"retestResult"));
+        view.put("decline",stored(c,project,key,"decline"));
         var edit = stored(c,project,scope,"edit");
         view.put("summary",edit == null ? stored(c,project,scope,"summary") : edit);
     }
@@ -267,6 +305,29 @@ final class LivePractice {
         try (var c = db.connect()) {
             c.setAutoCommit(false);
             if ("review".equals(action)) {
+                var session = stored(c,project,scope,"session");
+                if (session != null && requested >= 0) {
+                    String sid=field(session,"sessionId");
+                    var planned=plannedOrNull(c,project,scope);
+                    var read=canonicalRead(c,project,sid,requested,planned==null?0:planned.size());
+                    if (read != null) {
+                        var reviewView=new LinkedHashMap<String,Object>();
+                        String sourceText=planned!=null&&requested<planned.size()
+                                ? planned.get(requested).source().markdown() : null;
+                        if (sourceText == null) {
+                            var saved=stored(c,project,itemKey(scope,requested),"question");
+                            sourceText=saved==null?"":field(saved,"source");
+                        }
+                        reviewView.put("source",sourceText);
+                        reviewView.putAll(read);
+                        int plannedTotal=((Number)read.get("total")).intValue();
+                        var aggregate=canonicalAggregate(c,project,scope,sid,plannedTotal);
+                        reviewView.put("pending",aggregate.get("pending"));
+                        reviewView.put("pendingRetest",aggregate.get("pendingRetest"));
+                        reviewView.put("complete",((Number)aggregate.get("done")).intValue()==plannedTotal);
+                        return reviewView;
+                    }
+                }
                 var saved = stored(c,project,itemKey(scope,requested),"question");
                 if (saved == null || requested < 0) throw new IllegalArgumentException();
                 view.put("source",field(saved,"source"));
@@ -282,19 +343,30 @@ final class LivePractice {
             var planned=plan(c,project,scope,items);
             total = planned.size();
             int done = 0;
-            while (done < total) {
-                String item = itemKey(scope,done);
-                var original = stored(c,project,item,"result");
-                if (original == null) break;
-                var correction = stored(c,project,item,"correction");
-                if (correction == null && stored(c,project,item,"follow") != null) pending = done;
-                if (stored(c,project,item,"retestQuestion") != null && stored(c,project,item,"retestResult") == null)
-                    pendingRetest = done;
-                var reassessed = stored(c,project,item,"reassessment");
-                outcomes.addObject().put("title",field(stored(c,project,item,"question"),"title"))
-                        .put("first",field(reassessed == null ? original : reassessed,"status"))
-                        .put("correction",correction == null ? "NONE" : field(correction,"status"));
-                done++;
+            var session = stored(c,project,scope,"session");
+            if (session != null) {
+                var aggregate = canonicalAggregate(c,project,scope,field(session,"sessionId"),total);
+                done = ((Number)aggregate.get("done")).intValue();
+                pending = ((Number)aggregate.get("pending")).intValue();
+                pendingRetest = ((Number)aggregate.get("pendingRetest")).intValue();
+                var aggregatedOutcomes=(tools.jackson.databind.JsonNode)aggregate.get("outcomes");
+                if (aggregatedOutcomes != null) for (var outcome : aggregatedOutcomes) outcomes.add(outcome);
+            } else {
+                while (done < total) {
+                    String item = itemKey(scope,done);
+                    var original = stored(c,project,item,"result");
+                    if (original == null) break;
+                    var correction = stored(c,project,item,"correction");
+                    if (correction == null && stored(c,project,item,"follow") != null
+                            && stored(c,project,item,"decline") == null) pending = done;
+                    if (stored(c,project,item,"retestQuestion") != null && stored(c,project,item,"retestResult") == null)
+                        pendingRetest = done;
+                    var reassessed = stored(c,project,item,"reassessment");
+                    outcomes.addObject().put("title",field(stored(c,project,item,"question"),"title"))
+                            .put("first",field(reassessed == null ? original : reassessed,"status"))
+                            .put("correction",correction == null ? "NONE" : field(correction,"status"));
+                    done++;
+                }
             }
             int resume = pending >= 0 ? pending : pendingRetest >= 0 ? pendingRetest : Math.min(done,total-1);
             index = requested == -1 ? resume : requested;
@@ -325,6 +397,7 @@ final class LivePractice {
         java.nio.file.Files.createDirectories(ledger.getParent());
         long remaining = IntegrationBudget.remaining(ledger);
         view.put("remaining",remaining);
+        try (var c = db.connect()) { canonicalView(c,project,scope,index,total,view); }
         if ("preview".equals(action)) return view;
         if ("question".equals(action) && question==null && batchCandidate(source)) {
             Planned planned;
@@ -346,13 +419,13 @@ final class LivePractice {
                 throw new IllegalArgumentException();
             boolean save = "save-review".equals(action);
             db.write((c,now) -> {
-                if (!source.equals(sources.read(c,project,scope).get(index))
+                if (!source.equals(plannedSource(c,project,scope,index))
                         || !pendingReview.equals(WorkspaceChecks.receipt(c,"practice.reviewDraft",project,key,hash))
                         || stored(c,project,key,"reassessment") != null) throw new IllegalStateException();
                 if (save) {
                     WorkspaceChecks.saveReceipt(c,"practice.reassessment",project,key,hash,pendingReview);
                     if (stored(c,project,scope,"session") != null)
-                        saveCanonicalReview(c,project,scope,key,hash,pendingReview,now);
+                        saveCanonicalReview(c,project,scope,key,hash,source,pendingReview,now);
                 }
                 try (var sql = c.prepareStatement("DELETE FROM material_command_receipt WHERE operation='practice.reviewDraft' AND project_key=? AND operation_key=?")) {
                     sql.setString(1,project);
@@ -363,6 +436,7 @@ final class LivePractice {
             });
             view.remove("reviewDraft");
             if (save) view.put("reassessment",pendingReview);
+            try (var read = db.connect()) { canonicalView(read,project,scope,index,total,view); }
             return view;
         }
         var follow = (JsonNode)view.get("follow");
@@ -372,7 +446,7 @@ final class LivePractice {
                     || !hash.equals(field(frame,"digest"))) throw new IllegalArgumentException();
             var note = Map.of("markdown",answer);
             db.write((c,now) -> {
-                if (!source.equals(sources.read(c,project,scope).get(index))) throw new IllegalStateException();
+                if (!source.equals(plannedSource(c,project,scope,index))) throw new IllegalStateException();
                 try (var sql = c.prepareStatement("""
                         INSERT INTO material_command_receipt VALUES ('practice.edit',?,?,?,?)
                         ON CONFLICT(operation,project_key,operation_key) DO UPDATE SET response_json=excluded.response_json
@@ -383,22 +457,46 @@ final class LivePractice {
                     sql.setString(4,JSON.writeValueAsString(note));
                     sql.executeUpdate();
                 }
+                if (stored(c,project,scope,"canonicalSummary") != null) saveCanonicalSummary(c,project,scope,answer,now);
                 return null;
             });
             view.put("summary",note);
+            try (var read = db.connect()) { canonicalView(read,project,scope,index,total,view); }
             return view;
         }
         if ("draft".equals(action)) {
             if (question == null || (result != null && !correcting && !answer.isEmpty()) || answer.length() > 300 || !hash.equals(field(frame,"digest")))
                 throw new IllegalArgumentException();
+            String draftAnswer=result != null && !correcting ? "" : answer;
+            long elapsed=Math.max(0,Math.min(1_800_000L,frame.path("elapsedMs").asLong(0)));
             db.write((c,now) -> {
-                if (!source.equals(sources.read(c,project,scope).get(index))) throw new IllegalStateException();
+                if (!source.equals(plannedSource(c,project,scope,index))) throw new IllegalStateException();
                 removeDraft(c,project,key);
-                WorkspaceChecks.saveReceipt(c,"practice.draft",project,key,hash,Map.of("answer",result != null && !correcting ? "" : answer));
-                if (stored(c,project,scope,"session") != null) saveCanonicalCheckpoint(c,project,scope,now);
+                WorkspaceChecks.saveReceipt(c,"practice.draft",project,key,hash,Map.of("answer",draftAnswer));
+                if (stored(c,project,scope,"session") != null)
+                    saveCanonicalCheckpoint(c,project,scope,question,draftAnswer,elapsed,now);
                 return null;
             });
-            view.put("draft",result != null && !correcting ? "" : answer);
+            view.put("draft",draftAnswer);
+            try (var read = db.connect()) { canonicalView(read,project,scope,index,total,view); }
+            return view;
+        }
+        if ("decline".equals(action)) {
+            if (result == null || !hash.equals(field(frame,"digest")))
+                throw new IllegalArgumentException();
+            db.write((c,now) -> {
+                if (!source.equals(plannedSource(c,project,scope,index))) throw new IllegalStateException();
+                WorkspaceChecks.saveReceipt(c,"practice.decline",project,key,hash,Map.of("declined",true));
+                if (stored(c,project,scope,"session") != null) {
+                    String sid=field(stored(c,project,scope,"session"),"sessionId");
+                    var canonical=question.path("canonical");
+                    if(canonical.isObject()) update(c,"UPDATE progress SET mastery='NEEDS_REVIEW' WHERE sid=? AND item_id=?",
+                            sid,field(canonical,"itemId"));
+                }
+                return null;
+            });
+            view.put("decline",Map.of("declined",true));
+            view.put("pending",-1);
             return view;
         }
         String kind = switch(action) {
@@ -426,7 +524,7 @@ final class LivePractice {
                 || (retestQuestion && (result == null || pending >= 0 || pendingRetest >= 0))
                 || (retestAnswer && view.get("retestQuestion") == null)
                 || (summary && (outcomes.size() != total || pending >= 0 || index != total-1))
-                || ("follow".equals(action) && (pending >= 0 || result == null || "SUPPORTED".equals(field(result,"status")))))
+                || ("follow".equals(action) && (pending >= 0 || result == null || "SUPPORTED".equals(field(result,"status")) || view.get("decline") != null)))
             throw new IllegalArgumentException();
         int holdCount=ask ? (batchCandidate(source) ? Boolean.TRUE.equals(view.get("pointPlanReady")) ? 1 : 2 : 2) : 1;
         if (remaining < holdCount * IntegrationBudget.FLASH_HOLD) return Map.of("code","BUDGET_EXHAUSTED");
@@ -483,8 +581,9 @@ final class LivePractice {
             record.put("detail",evaluation.detail());
             if (reassess) { record.put("reason",answer); record.put("token",field(frame,"requestId")); }
         }
+        long elapsedDelta=Math.max(0,Math.min(1_800_000L,frame.path("elapsedMs").asLong(0)));
         db.write((c,now) -> {
-            if (!source.equals(sources.read(c,project,scope).get(index))) throw new IllegalStateException();
+            if (!source.equals(plannedSource(c,project,scope,index))) throw new IllegalStateException();
             if (ask) {
                 var canonical = canonicalQuestion(c, project, scope, key, index, source, record);
                 if (canonical != null) record.put("canonical", canonical);
@@ -495,7 +594,9 @@ final class LivePractice {
             }
             WorkspaceChecks.saveReceipt(c,"practice."+kind,project,summary ? scope : key,hash,record);
             if (grading && !reassess && stored(c,project,scope,"session") != null)
-                saveCanonicalAnswer(c, project, scope, key, hash, source, action, submitted, record, now);
+                saveCanonicalAnswer(c, project, scope, key, hash, source, action, field(frame,"requestId"), submitted, record, elapsedDelta, now);
+            if (summary && stored(c,project,scope,"session") != null)
+                saveCanonicalSummary(c, project, scope, String.valueOf(record.get("markdown")), now);
             if ("evaluate".equals(action) || retry) removeDraft(c,project,key);
             return null;
         });
@@ -509,120 +610,445 @@ final class LivePractice {
         if (ask && record.get("canonical") instanceof Map<?,?> canonical)
             view.put("sessionId",canonical.get("sessionId"));
         view.put("remaining",IntegrationBudget.remaining(ledger));
+        try (var c = db.connect()) { canonicalView(c,project,scope,index,total,view); }
         return view;
+    }
+
+    private record CanonicalAnswer(String aid,String answer,String status,String detail,int independent,long durationMs) {}
+    private record CanonicalItem(String itemId,String title,String qid,String prompt) {}
+
+    private static String statusOf(String conclusion) {
+        return switch (conclusion) {
+            case "COMPLETE", "ASSISTED" -> "SUPPORTED";
+            default -> conclusion;
+        };
+    }
+
+    private static CanonicalAnswer canonicalAnswer(Connection c,String sid,String qid) throws SQLException {
+        try(var sql=c.prepareStatement("""
+                SELECT a.aid,a.confirmed_text,a.duration_ms,e.conclusion,f.reason,coalesce(f.independent,1)
+                FROM answer a
+                JOIN adoption ad ON ad.sid=a.sid AND ad.aid=a.aid
+                JOIN evaluation e ON e.sid=ad.sid AND e.eid=ad.eid
+                LEFT JOIN finding f ON f.sid=e.sid AND f.eid=e.eid
+                WHERE a.sid=? AND a.qid=?
+                ORDER BY ad.rowid DESC, f.rowid LIMIT 1
+                """)) {
+            sql.setString(1,sid);sql.setString(2,qid);
+            try(var rows=sql.executeQuery()) {
+                if(!rows.next()) return null;
+                String conclusion=rows.getString(4),reason=rows.getString(5);
+                if(conclusion==null) return null;
+                return new CanonicalAnswer(rows.getString(1),rows.getString(2),statusOf(conclusion),
+                        reason==null?"":reason,rows.getInt(6),rows.getLong(3));
+            }
+        }
+    }
+
+    private static java.util.List<CanonicalItem> canonicalMainItems(Connection c,String sid) throws SQLException {
+        var items=new java.util.ArrayList<CanonicalItem>();
+        try(var sql=c.prepareStatement("""
+                SELECT i.item_id,i.concept_id,q.qid,q.prompt
+                FROM check_item i JOIN question q ON q.sid=i.sid AND q.item_id=i.item_id AND q.ordinal=0
+                WHERE i.sid=? AND i.retest_of IS NULL ORDER BY i.rowid
+                """)) {
+            sql.setString(1,sid);
+            try(var rows=sql.executeQuery()) {
+                while(rows.next()) items.add(new CanonicalItem(rows.getString(1),rows.getString(2),rows.getString(3),rows.getString(4)));
+            }
+        }
+        return items;
+    }
+
+    private static String canonicalQuestionId(Connection c,String sid,String itemId,int ordinal) throws SQLException {
+        return queryString(c,"SELECT qid FROM question WHERE sid=? AND item_id=? AND ordinal=? LIMIT 1",sid,itemId,ordinal);
+    }
+
+    private static String canonicalRetestQid(Connection c,String sid,String baseItem) throws SQLException {
+        return queryString(c,"""
+                SELECT q.qid FROM check_item i JOIN question q ON q.sid=i.sid AND q.item_id=i.item_id AND q.ordinal=0
+                WHERE i.sid=? AND i.retest_of=? ORDER BY i.rowid DESC LIMIT 1
+                """,sid,baseItem);
+    }
+
+    private static Map<String,Object> canonicalReview(Connection c,String sid,String aid) throws SQLException {
+        try(var sql=c.prepareStatement("""
+                SELECT e.eid,e.conclusion,e.review_reason,
+                       (SELECT ad.eid FROM adoption ad WHERE ad.sid=e.sid AND ad.aid=e.aid ORDER BY ad.rowid DESC LIMIT 1),
+                       (SELECT f.reason FROM finding f WHERE f.sid=e.sid AND f.eid=e.eid ORDER BY f.rowid LIMIT 1)
+                FROM evaluation e
+                WHERE e.sid=? AND e.aid=? AND e.reviewed_eid IS NOT NULL AND e.tid IS NULL
+                ORDER BY e.rowid DESC LIMIT 1
+                """)) {
+            sql.setString(1,sid);sql.setString(2,aid);
+            try(var rows=sql.executeQuery()) {
+                if(!rows.next() || !rows.getString(1).equals(rows.getString(4))) return null;
+                String status=rows.getString(2),detail=rows.getString(5),reason=rows.getString(3);
+                if(status==null) return null;
+                return Map.of("status",statusOf(status),"detail",detail==null?"":detail,"reason",reason==null?"":reason);
+            }
+        }
+    }
+
+    private static int canonicalCovered(Connection c,String sid,String qid) throws SQLException {
+        Object value=scalar(c,"""
+                SELECT count(*) FROM finding f WHERE f.sid=? AND f.judgement='COVERED' AND f.eid=(
+                    SELECT ad.eid FROM adoption ad JOIN answer a ON a.sid=ad.sid AND a.aid=ad.aid
+                    WHERE a.sid=? AND a.qid=? ORDER BY ad.rowid DESC LIMIT 1)
+                """,sid,sid,qid);
+        return value==null?0:((Number)value).intValue();
+    }
+
+    private static String canonicalDraft(Connection c,String sid) throws SQLException {
+        String active=queryString(c,"SELECT position_json FROM draft WHERE sid=? AND state='ACTIVE' ORDER BY rowid DESC LIMIT 1",sid);
+        if(active!=null) {
+            String text=textOf(active);
+            return text==null||text.isBlank()?null:text;
+        }
+        String saved=queryString(c,"""
+                SELECT d.position_json FROM session s
+                JOIN savepoint_record sp ON sp.sid=s.sid AND sp.save_id=s.head_save_id
+                JOIN draft d ON d.sid=sp.sid AND d.did=sp.did
+                WHERE s.sid=? LIMIT 1
+                """,sid);
+        String text=saved==null?null:textOf(saved);
+        return text==null||text.isBlank()?null:text;
+    }
+
+    private static String textOf(String positionJson) {
+        try {
+            var node=JSON.readTree(positionJson);
+            String text=node.path("input").path("text").stringValue("");
+            return text;
+        } catch(RuntimeException invalid) { return null; }
+    }
+
+    private static Map<String,Object> canonicalView(Map<String,Object> read,String key,Object value) {
+        read.put(key,value);
+        return read;
+    }
+
+    private static final java.util.List<String> CANONICAL_READ_KEYS=java.util.List.of(
+            "question","result","reassessment","follow","correction","retestQuestion","retestResult","draft","summary");
+
+    private Map<String,Object> canonicalRead(Connection c,String project,String sid,int index,int total) throws SQLException {
+        var items=canonicalMainItems(c,sid);
+        if(index<0||index>=items.size()) return null;
+        var item=items.get(index);
+        var read=new LinkedHashMap<String,Object>();
+        var question=new LinkedHashMap<String,Object>();
+        question.put("title",item.title());question.put("prompt",item.prompt());
+        question.put("canonical",Map.of("itemId",item.itemId(),"questionId",item.qid()));
+        read.put("question",JSON.valueToTree(question));
+        var answer=canonicalAnswer(c,sid,item.qid());
+        if(answer!=null) {
+            read.put("result",JSON.valueToTree(Map.of("answer",answer.answer(),"status",answer.status(),"detail",answer.detail())));
+            var review=canonicalReview(c,sid,answer.aid());
+            if(review!=null) read.put("reassessment",JSON.valueToTree(review));
+            String followQid=canonicalQuestionId(c,sid,item.itemId(),1);
+            boolean correcting=false;
+            if(followQid!=null) {
+                String followPrompt=queryString(c,"SELECT prompt FROM question WHERE sid=? AND qid=?",sid,followQid);
+                read.put("follow",JSON.valueToTree(Map.of("prompt",followPrompt==null?"":followPrompt)));
+                var corrected=canonicalAnswer(c,sid,followQid);
+                if(corrected!=null) read.put("correction",JSON.valueToTree(Map.of("answer",corrected.answer(),"status",corrected.status(),"detail",corrected.detail())));
+                else correcting=true;
+            }
+            String retestQid=canonicalRetestQid(c,sid,item.itemId());
+            if(retestQid!=null) {
+                String retestPrompt=queryString(c,"SELECT prompt FROM question WHERE sid=? AND qid=?",sid,retestQid);
+                read.put("retestQuestion",JSON.valueToTree(Map.of("prompt",retestPrompt==null?"":retestPrompt)));
+                var retested=canonicalAnswer(c,sid,retestQid);
+                if(retested!=null) read.put("retestResult",JSON.valueToTree(Map.of("answer",retested.answer(),"status",retested.status(),"detail",retested.detail())));
+            }
+            if(correcting) {
+                String draft=canonicalDraft(c,sid);
+                if(draft!=null) read.put("draft",draft);
+            }
+        } else {
+            String draft=canonicalDraft(c,sid);
+            if(draft!=null) read.put("draft",draft);
+        }
+        String summary=canonicalSummaryText(c,sid);
+        if(summary!=null) read.put("summary",JSON.valueToTree(Map.of("markdown",summary)));
+        int resolvedTotal=total>0?total:items.size();
+        read.put("index",index);
+        read.put("total",resolvedTotal);
+        read.put("hasNext",index+1<items.size());
+        return read;
+    }
+
+    private Map<String,Object> canonicalView(Connection c,String project,String scope,int index,int total,
+                                             Map<String,Object> view) throws SQLException {
+        var session=stored(c,project,scope,"session");
+        if(session==null) return view;
+        var read=canonicalRead(c,project,field(session,"sessionId"),index,total);
+        if(read==null) return view;
+        for(String key:CANONICAL_READ_KEYS) view.remove(key);
+        view.putAll(read);
+        return view;
+    }
+
+    private java.util.List<Planned> plannedOrNull(Connection c,String project,String scope) {
+        try { return plan(c,project,scope,sources.read(c,project,scope)); }
+        catch(RuntimeException | SQLException unavailable) { return null; }
+    }
+
+    private String canonicalSummaryText(Connection c,String sid) {
+        try {
+            String ref=queryString(c,"SELECT file_ref FROM summary_task WHERE sid=? AND state='SUCCEEDED' ORDER BY rowid DESC LIMIT 1",sid);
+            if(ref==null||!ref.matches("[0-9a-f-]{36}-[0-9a-f-]{36}-v[1-9][0-9]{0,8}-[a-f0-9]{64}\\.md")) return null;
+            Path file=summaries.resolve(ref).normalize();
+            if(!file.startsWith(summaries.normalize())||!Files.isRegularFile(file)||Files.size(file)>4_000_000) return null;
+            return Files.readString(file,StandardCharsets.UTF_8);
+        } catch(SQLException|IOException unavailable) { return null; }
+    }
+
+    private Map<String,Object> canonicalAggregate(Connection c,String project,String scope,String sid,int total) throws SQLException {
+        var items=canonicalMainItems(c,sid);
+        int done=0,correct=0,fixed=0,retested=0,retestCorrect=0,followUps=0,independent=0,assisted=0,covered=0;
+        int pending=-1,pendingRetest=-1;
+        long mainElapsed=0,totalElapsed=0;
+        var outcomes=JSON.createArrayNode();
+        for(int i=0;i<items.size();i++) {
+            var item=items.get(i);
+            var main=canonicalAnswer(c,sid,item.qid());
+            if(main==null) break;
+            done++;
+            mainElapsed+=main.durationMs();totalElapsed+=main.durationMs();
+            if("SUPPORTED".equals(main.status())) correct++;
+            if(main.independent()==1) independent++; else assisted++;
+            covered+=canonicalCovered(c,sid,item.qid());
+            String followStatus="NONE";
+            String followQid=canonicalQuestionId(c,sid,item.itemId(),1);
+            if(followQid!=null) {
+                followUps++;
+                var corrected=canonicalAnswer(c,sid,followQid);
+                if(corrected==null) {
+                    if(pending<0&&stored(c,project,itemKey(scope,i),"decline")==null) pending=i;
+                } else {
+                    followStatus=corrected.status();
+                    totalElapsed+=corrected.durationMs();
+                    if(corrected.independent()==1) independent++; else assisted++;
+                    if("SUPPORTED".equals(corrected.status())) fixed++;
+                }
+            }
+            String retestQid=canonicalRetestQid(c,sid,item.itemId());
+            if(retestQid!=null) {
+                var retest=canonicalAnswer(c,sid,retestQid);
+                if(retest==null) {
+                    if(pendingRetest<0) pendingRetest=i;
+                } else {
+                    retested++;
+                    totalElapsed+=retest.durationMs();
+                    if(retest.independent()==1) independent++; else assisted++;
+                    if("SUPPORTED".equals(retest.status())) retestCorrect++;
+                }
+            }
+            outcomes.addObject().put("title",item.title()).put("first",main.status()).put("correction",followStatus);
+        }
+        int points=Math.max(total,1);
+        int coveredPoints=Math.min(covered,points);
+        var metrics=new LinkedHashMap<String,Object>();
+        metrics.put("roundElapsedMs",Map.of("available",true,"value",totalElapsed));
+        metrics.put("questionElapsedMs",done==0
+                ? Map.of("available",false,"reason","尚无已作答题目")
+                : Map.of("available",true,"value",mainElapsed/done,"totalMs",mainElapsed,"answered",done));
+        metrics.put("followUpCount",Map.of("available",true,"value",followUps));
+        metrics.put("answerModes",Map.of("available",true,"independent",independent,"assisted",assisted));
+        metrics.put("coverage",total<=0
+                ? Map.of("available",false,"reason","尚未确认必备要点")
+                : Map.of("available",true,"numerator",coveredPoints,"denominator",points,"ratio",(double)coveredPoints/points));
+        metrics.put("supportedQuestionRate",done==0
+                ? Map.of("available",false,"reason","尚无已评价题目")
+                : Map.of("available",true,"numerator",correct,"denominator",done,"ratio",(double)correct/done));
+        metrics.put("checklistProgress",Map.of("available",true,"numerator",done,"denominator",total));
+        metrics.put("pending",Map.of("available",true,"value",Math.max(0,total-done)));
+        var aggregate=new LinkedHashMap<String,Object>();
+        aggregate.put("done",done);aggregate.put("correct",correct);aggregate.put("fixed",fixed);
+        aggregate.put("retested",retested);aggregate.put("retestCorrect",retestCorrect);
+        aggregate.put("followUps",followUps);aggregate.put("pending",pending);
+        aggregate.put("pendingRetest",pendingRetest);aggregate.put("metrics",metrics);
+        aggregate.put("outcomes",outcomes);
+        aggregate.put("title",items.isEmpty()?"":items.get(0).title());
+        aggregate.put("items",items.size());
+        return aggregate;
+    }
+
+    private Map<String,Object> canonicalHistoryItem(Connection c,String project,String scope,String sid,int total) throws SQLException {
+        var aggregate=canonicalAggregate(c,project,scope,sid,total);
+        int counted=((Number)aggregate.get("items")).intValue();
+        int denominator=total>0?total:counted;
+        return aggregate;
     }
 
     private static boolean batchCandidate(WorkspaceChecks.Source source) {
         String text=source.markdown();
-        int first=text.indexOf('。');
-        return first>=0 && text.indexOf('。',first+1)>=0;
+        if(text==null||text.isBlank()) return false;
+        int sentences=0;
+        for(int i=0;i<text.length();i++) {
+            char ch=text.charAt(i);
+            if("。！？!?；;".indexOf(ch)>=0) sentences++;
+            else if(ch=='.'&&(i+1==text.length()||Character.isWhitespace(text.charAt(i+1)))) sentences++;
+        }
+        long lines=text.lines().filter(line->!line.isBlank()).count();
+        long structured=text.lines().filter(line->line.stripLeading().matches("([-*+] |[0-9]+[.)] |#{1,6} ).*")).count();
+        return sentences>=2||lines>=2||structured>=1;
     }
 
     private Map<String,Object> canonicalQuestion(java.sql.Connection c, String project, String scope, String key,
                                                   int index, WorkspaceChecks.Source source, Map<String,Object> question) throws SQLException {
-                var previous = stored(c,project,key,"canonicalQuestion");
-                if (previous != null) return JSON.convertValue(previous,Map.class);
-                try (var sql = c.prepareStatement("SELECT 1 FROM material_revision WHERE project_id=? AND revision_id=? AND state='READY'")) {
-                    sql.setString(1,project); sql.setString(2,source.revision());
-                    try (var rows=sql.executeQuery()) { if (!rows.next()) return null; }
-                }
-                var saved = stored(c,project,scope,"session");
-                String sid, did;
-                if (saved == null) {
-                    sid = java.util.UUID.randomUUID().toString();
-                    did = java.util.UUID.randomUUID().toString();
-                    var position = JSON.createObjectNode();
-                    position.put("questionId", "pending");
-                    position.putObject("presentation").put("presentationId",java.util.UUID.randomUUID().toString())
-                            .put("visibleQuestionId","pending").put("phase","PRESENTING").put("channel","TEXT")
-                            .put("elapsedMs",0).put("canContinue",false);
-                    position.putObject("input").put("kind","TEXT").put("inputVersion",0)
-                            .put("segmentId",java.util.UUID.randomUUID().toString()).put("text","");
-                    try (var sql = c.prepareStatement("INSERT INTO session(sid,project_id,mode,topic) VALUES(?,?,'DAILY',?)")) {
-                        sql.setString(1,sid); sql.setString(2,project); sql.setString(3,String.valueOf(question.get("title"))); sql.executeUpdate();
-                    }
-                    try (var sql = c.prepareStatement("INSERT INTO draft VALUES(?,?,NULL,'ACTIVE',0,0,0,?)")) {
-                        sql.setString(1,sid); sql.setString(2,did); sql.setString(3,position.toString()); sql.executeUpdate();
-                    }
-                    WorkspaceChecks.saveReceipt(c,"practice.session",project,scope,
-                            ImportFiles.sha(scope.getBytes(StandardCharsets.UTF_8)),Map.of("sessionId",sid,"draftId",did));
-                } else {
-                    sid = field(saved,"sessionId");
-                    did = field(saved,"draftId");
-                    String state;
-                    try(var sql=c.prepareStatement("SELECT state FROM draft WHERE sid=? AND did=?")) {
-                        sql.setString(1,sid);sql.setString(2,did);try(var rows=sql.executeQuery()){state=rows.next()?rows.getString(1):null;}
-                    }
-                    if (!"ACTIVE".equals(state)) {
-                        String base;
-                        try(var sql=c.prepareStatement("SELECT head_save_id FROM session WHERE sid=?")) {
-                            sql.setString(1,sid);try(var rows=sql.executeQuery()){if(!rows.next())throw new IllegalStateException();base=rows.getString(1);}
-                        }
-                        Object[] parent=null;
-                        try(var sql=c.prepareStatement("SELECT did,position_json,elapsed_ms FROM savepoint_record JOIN draft USING(sid,did) WHERE sid=? AND save_id=?")) {
-                            sql.setString(1,sid);sql.setString(2,base);
-                            try(var rows=sql.executeQuery()){if(rows.next())parent=new Object[]{rows.getString(1),rows.getString(2),rows.getLong(3)};}
-                        }
-                        if(parent==null)throw new IllegalStateException("CANONICAL_SAVEPOINT_MISSING");
-                        did=java.util.UUID.randomUUID().toString();
-                        try(var sql=c.prepareStatement("INSERT INTO draft VALUES(?,?,?,'ACTIVE',0,0,?,?)")) {
-                            sql.setString(1,sid);sql.setString(2,did);sql.setString(3,base);sql.setLong(4,(long)parent[2]);sql.setString(5,(String)parent[1]);sql.executeUpdate();
-                        }
-                        try(var sql=c.prepareStatement("UPDATE material_command_receipt SET response_json=? WHERE operation='practice.session' AND project_key=? AND operation_key=?")) {
-                            sql.setString(1,JSON.writeValueAsString(Map.of("sessionId",sid,"draftId",did)));
-                            sql.setString(2,project);sql.setString(3,scope);
-                            if(sql.executeUpdate()!=1)throw new IllegalStateException("CANONICAL_SESSION_MISSING");
-                        }
-                    }
-                }
-                var item = java.util.UUID.randomUUID().toString();
-                var qid = java.util.UUID.randomUUID().toString();
-                var point = java.util.UUID.randomUUID().toString();
-                try (var sql = c.prepareStatement("INSERT INTO check_item VALUES(?,?,?, ?,NULL)")) {
-                    sql.setString(1,sid); sql.setString(2,item); sql.setString(3,did); sql.setString(4,String.valueOf(question.get("title"))); sql.executeUpdate();
-                }
-                try (var sql = c.prepareStatement("INSERT INTO rubric VALUES(?,?,?,?)")) {
-                    sql.setString(1,sid); sql.setString(2,item); sql.setString(3,point); sql.setString(4,String.valueOf(question.get("title"))); sql.executeUpdate();
-                }
-                try (var sql = c.prepareStatement("INSERT INTO question VALUES(?,?,?,?,0,1,?,'EXTENDED','VERIFIED')")) {
-                    sql.setString(1,sid); sql.setString(2,qid); sql.setString(3,item); sql.setString(4,did); sql.setString(5,String.valueOf(question.get("prompt"))); sql.executeUpdate();
-                }
-                try (var sql = c.prepareStatement("INSERT INTO question_source(sid,qid,source_id,revision_id,fragment_id) VALUES(?,?,?,?,?)")) {
-                    sql.setString(1,sid); sql.setString(2,qid); sql.setString(3,java.util.UUID.randomUUID().toString());
-                    sql.setString(4,source.revision()); sql.setString(5,source.fragment()); sql.executeUpdate();
-                }
-                var result=Map.<String,Object>of("sessionId",sid,"draftId",did,"itemId",item,"questionId",qid,"pointId",point,
-                        "revisionId",source.revision(),"fragmentId",source.fragment(),"index",index);
-                WorkspaceChecks.saveReceipt(c,"practice.canonicalQuestion",project,key,
-                        ImportFiles.sha(source.markdown().getBytes(StandardCharsets.UTF_8)),result);
-                return result;
+        var previous = stored(c,project,key,"canonicalQuestion");
+        if (previous != null) return JSON.convertValue(previous,Map.class);
+        try (var sql = c.prepareStatement("SELECT 1 FROM material_revision WHERE project_id=? AND revision_id=? AND state='READY'")) {
+            sql.setString(1,project); sql.setString(2,source.revision());
+            try (var rows=sql.executeQuery()) { if (!rows.next()) return null; }
+        }
+        var saved = stored(c,project,scope,"session");
+        String sid, did;
+        if (saved == null) {
+            sid = UUID.randomUUID().toString();
+            did = UUID.randomUUID().toString();
+            var position = JSON.createObjectNode();
+            position.put("questionId", "pending");
+            position.putObject("presentation").put("presentationId",UUID.randomUUID().toString())
+                    .put("visibleQuestionId","pending").put("phase","PRESENTING").put("channel","TEXT")
+                    .put("elapsedMs",0).put("canContinue",false);
+            position.putObject("input").put("kind","TEXT").put("inputVersion",0)
+                    .put("segmentId",UUID.randomUUID().toString()).put("text","");
+            try (var sql = c.prepareStatement("INSERT INTO session(sid,project_id,mode,topic) VALUES(?,?,'DAILY',?)")) {
+                sql.setString(1,sid); sql.setString(2,project); sql.setString(3,String.valueOf(question.get("title"))); sql.executeUpdate();
+            }
+            try (var sql = c.prepareStatement("INSERT INTO draft VALUES(?,?,NULL,'ACTIVE',0,0,0,?)")) {
+                sql.setString(1,sid); sql.setString(2,did); sql.setString(3,position.toString()); sql.executeUpdate();
+            }
+            WorkspaceChecks.saveReceipt(c,"practice.session",project,scope,
+                    ImportFiles.sha(scope.getBytes(StandardCharsets.UTF_8)),Map.of("sessionId",sid,"draftId",did));
+        } else {
+            sid = field(saved,"sessionId");
+            did = ensureCanonicalDraft(c,project,scope);
+            if (did == null) throw new IllegalStateException("CANONICAL_DRAFT_MISSING");
+        }
+        var item = UUID.randomUUID().toString();
+        var qid = UUID.randomUUID().toString();
+        var point = UUID.randomUUID().toString();
+        try (var sql = c.prepareStatement("INSERT INTO check_item VALUES(?,?,?, ?,NULL)")) {
+            sql.setString(1,sid); sql.setString(2,item); sql.setString(3,did); sql.setString(4,String.valueOf(question.get("title"))); sql.executeUpdate();
+        }
+        try (var sql = c.prepareStatement("INSERT INTO rubric VALUES(?,?,?,?)")) {
+            sql.setString(1,sid); sql.setString(2,item); sql.setString(3,point); sql.setString(4,String.valueOf(question.get("title"))); sql.executeUpdate();
+        }
+        try (var sql = c.prepareStatement("INSERT INTO question VALUES(?,?,?,?,0,1,?,'EXTENDED','VERIFIED')")) {
+            sql.setString(1,sid); sql.setString(2,qid); sql.setString(3,item); sql.setString(4,did); sql.setString(5,String.valueOf(question.get("prompt"))); sql.executeUpdate();
+        }
+        try (var sql = c.prepareStatement("INSERT INTO question_source(sid,qid,source_id,revision_id,fragment_id) VALUES(?,?,?,?,?)")) {
+            sql.setString(1,sid); sql.setString(2,qid); sql.setString(3,UUID.randomUUID().toString());
+            sql.setString(4,source.revision()); sql.setString(5,source.fragment()); sql.executeUpdate();
+        }
+        setCanonicalPosition(c,sid,did,qid,"PRESENTING");
+        var result=Map.<String,Object>of("sessionId",sid,"draftId",did,"itemId",item,"questionId",qid,"pointId",point,
+                "revisionId",source.revision(),"fragmentId",source.fragment(),"index",index);
+        WorkspaceChecks.saveReceipt(c,"practice.canonicalQuestion",project,key,
+                ImportFiles.sha(source.markdown().getBytes(StandardCharsets.UTF_8)),result);
+        return result;
     }
 
-    private void saveCanonicalCheckpoint(java.sql.Connection c,String project,String scope,long now) throws SQLException {
+    private String ensureCanonicalDraft(Connection c,String project,String scope) throws SQLException {
         var session=stored(c,project,scope,"session");
-        if(session==null)return;
+        if(session==null) return null;
         String sid=field(session,"sessionId"),did=field(session,"draftId");
-        try(var sql=c.prepareStatement("SELECT cv,cp,position_json,base_save_id FROM draft WHERE sid=? AND did=? AND state='ACTIVE'")) {
-            sql.setString(1,sid);sql.setString(2,did);
-            try(var rows=sql.executeQuery()) {
-                if(!rows.next())return;
-                long cv=rows.getLong(1),cp=rows.getLong(2);String position=rows.getString(3),base=rows.getString(4);
-                String save=java.util.UUID.randomUUID().toString();
-                try(var insert=c.prepareStatement("INSERT INTO savepoint_record VALUES(?,?,?,?,0)")) {
-                    insert.setString(1,sid);insert.setString(2,save);insert.setString(3,did);insert.setLong(4,now);insert.executeUpdate();
-                }
-                try(var insert=c.prepareStatement("INSERT INTO summary_task(audience,sid,save_id,state,file_ref) VALUES('FULL',?,?,'PENDING',NULL)")) {
-                    insert.setString(1,sid);insert.setString(2,save);insert.executeUpdate();
-                }
-                try(var update=c.prepareStatement("UPDATE draft SET state='SAVED',cp=cp+1 WHERE sid=? AND did=? AND cv=? AND cp=?")) {
-                    update.setString(1,sid);update.setString(2,did);update.setLong(3,cv);update.setLong(4,cp);update.executeUpdate();
-                }
-                try(var update=c.prepareStatement("UPDATE session SET head_save_id=? WHERE sid=?")) {
-                    update.setString(1,save);update.setString(2,sid);update.executeUpdate();
-                }
-                WorkspaceChecks.saveReceipt(c,"practice.canonicalSave",project,scope,
-                        ImportFiles.sha((sid+"/"+save).getBytes(StandardCharsets.UTF_8)),Map.of("sessionId",sid,"savepointId",save,"draftId",did,"finished",false));
+        if(did!=null && "ACTIVE".equals(queryString(c,"SELECT state FROM draft WHERE sid=? AND did=?",sid,did))) return did;
+        String base=queryString(c,"SELECT head_save_id FROM session WHERE sid=?",sid);
+        String position=null; long elapsed=0;
+        if(base!=null) {
+            try(var sql=c.prepareStatement("SELECT d.position_json,d.elapsed_ms FROM savepoint_record p JOIN draft d ON d.sid=p.sid AND d.did=p.did WHERE p.sid=? AND p.save_id=?")) {
+                sql.setString(1,sid);sql.setString(2,base);
+                try(var rows=sql.executeQuery()){if(rows.next()){position=rows.getString(1);elapsed=rows.getLong(2);}}
             }
+        }
+        if(position==null) throw new IllegalStateException("CANONICAL_SAVEPOINT_MISSING");
+        String next=UUID.randomUUID().toString();
+        try(var sql=c.prepareStatement("INSERT INTO draft VALUES(?,?,?,'ACTIVE',0,0,?,?)")) {
+            sql.setString(1,sid);sql.setString(2,next);sql.setString(3,base);sql.setLong(4,elapsed);sql.setString(5,position);
+            sql.executeUpdate();
+        }
+        try(var sql=c.prepareStatement("UPDATE material_command_receipt SET response_json=? WHERE operation='practice.session' AND project_key=? AND operation_key=?")) {
+            sql.setString(1,JSON.writeValueAsString(Map.of("sessionId",sid,"draftId",next)));
+            sql.setString(2,project);sql.setString(3,scope);
+            if(sql.executeUpdate()!=1) throw new IllegalStateException("CANONICAL_SESSION_MISSING");
+        }
+        return next;
+    }
+
+    private static void setCanonicalPosition(Connection c,String sid,String did,String qid,String phase) throws SQLException {
+        String raw=queryString(c,"SELECT position_json FROM draft WHERE sid=? AND did=? AND state='ACTIVE'",sid,did);
+        if(raw==null) return;
+        ObjectNode position=(ObjectNode)JSON.readTree(raw);
+        if(qid!=null) {
+            position.put("questionId",qid);
+            position.withObject("presentation").put("visibleQuestionId",qid).put("phase",phase);
+            position.withObject("input").put("kind","TEXT").put("inputVersion",0).put("text","");
+        }
+        try(var sql=c.prepareStatement("UPDATE draft SET cp=cp+1,position_json=? WHERE sid=? AND did=? AND state='ACTIVE'")) {
+            sql.setString(1,position.toString());sql.setString(2,sid);sql.setString(3,did);
+            if(sql.executeUpdate()!=1) throw new IllegalStateException("CANONICAL_STALE");
+        }
+    }
+
+    private static String queryString(Connection c,String sql,Object... args) throws SQLException {
+        try(var stmt=c.prepareStatement(sql)) {
+            for(int i=0;i<args.length;i++)stmt.setObject(i+1,args[i]);
+            try(var rows=stmt.executeQuery()){return rows.next()?rows.getString(1):null;}
+        }
+    }
+
+    private WorkspaceChecks.Source plannedSource(Connection c,String project,String scope,int index) throws SQLException {
+        var planned=plan(c,project,scope,sources.read(c,project,scope));
+        if(index<0||index>=planned.size()) throw new IllegalStateException("PRACTICE_INDEX_OUT_OF_PLAN");
+        return planned.get(index).source();
+    }
+
+    private static int update(Connection c,String sql,Object... args) throws SQLException {
+        try(var stmt=c.prepareStatement(sql)) {
+            for(int i=0;i<args.length;i++)stmt.setObject(i+1,args[i]);
+            return stmt.executeUpdate();
+        }
+    }
+
+    private void saveCanonicalCheckpoint(Connection c,String project,String scope,JsonNode question,
+                                         String draftAnswer,long elapsedDelta,long now) throws SQLException {
+        var session=stored(c,project,scope,"session");
+        if(session==null) return;
+        String sid=field(session,"sessionId");
+        String did=ensureCanonicalDraft(c,project,scope);
+        String raw=queryString(c,"SELECT position_json FROM draft WHERE sid=? AND did=? AND state='ACTIVE'",sid,did);
+        if(raw==null) return;
+        long cv=((Number)scalar(c,"SELECT cv FROM draft WHERE sid=? AND did=?",sid,did)).longValue();
+        long cp=((Number)scalar(c,"SELECT cp FROM draft WHERE sid=? AND did=?",sid,did)).longValue();
+        long elapsed=((Number)scalar(c,"SELECT elapsed_ms FROM draft WHERE sid=? AND did=?",sid,did)).longValue();
+        ObjectNode position=(ObjectNode)JSON.readTree(raw);
+        if(question!=null && question.path("canonical").isObject()) {
+            String qid=question.path("canonical").path("questionId").stringValue(null);
+            if(qid!=null) {
+                position.put("questionId",qid);
+                position.withObject("presentation").put("visibleQuestionId",qid).put("phase","PRESENTING");
+            }
+        }
+        position.withObject("input").put("kind","TEXT").put("text",draftAnswer);
+        long nextElapsed=Math.min(1_800_000L,elapsed+Math.max(0,elapsedDelta));
+        String save=UUID.randomUUID().toString();
+        update(c,"INSERT INTO savepoint_record VALUES(?,?,?,?,0)",sid,save,did,now);
+        if(update(c,"UPDATE draft SET state='SAVED',cp=cp+1,elapsed_ms=?,position_json=? WHERE sid=? AND did=? AND state='ACTIVE' AND cv=? AND cp=?",
+                nextElapsed,position.toString(),sid,did,cv,cp)!=1) throw new IllegalStateException("CANONICAL_STALE");
+        update(c,"UPDATE session SET head_save_id=? WHERE sid=?",save,sid);
+        WorkspaceChecks.saveReceipt(c,"practice.canonicalSave",project,scope,
+                ImportFiles.sha((sid+"/"+save).getBytes(StandardCharsets.UTF_8)),Map.of("sessionId",sid,"savepointId",save,"draftId",did,"finished",false));
+    }
+
+    private static Object scalar(Connection c,String sql,Object... args) throws SQLException {
+        try(var stmt=c.prepareStatement(sql)) {
+            for(int i=0;i<args.length;i++)stmt.setObject(i+1,args[i]);
+            try(var rows=stmt.executeQuery()){return rows.next()?rows.getObject(1):null;}
         }
     }
 
@@ -630,52 +1056,99 @@ final class LivePractice {
                                                      WorkspaceChecks.Source source,Map<String,Object> generated,boolean retest) throws SQLException {
         var original=stored(c,project,itemKey(scope,index),"question");
         var session=stored(c,project,scope,"session");
-        if(original==null||session==null||original.path("canonical").isMissingNode()) return null;
+        if(original==null||session==null||!original.path("canonical").isObject()) return null;
         var base=original.path("canonical");
-        String sid=field(session,"sessionId"),did=field(session,"draftId");
-        String item=retest?java.util.UUID.randomUUID().toString():field(base,"itemId");
-        String point=retest?java.util.UUID.randomUUID().toString():field(base,"pointId");
-        String qid=java.util.UUID.randomUUID().toString();
+        String sid=field(session,"sessionId");
+        String did=ensureCanonicalDraft(c,project,scope);
+        String baseItem=field(base,"itemId"),basePoint=field(base,"pointId");
+        String item=retest?UUID.randomUUID().toString():baseItem;
+        String point=retest?UUID.randomUUID().toString():basePoint;
+        String qid=UUID.randomUUID().toString();
+        int ordinal=0;
         if(retest) {
             try(var sql=c.prepareStatement("INSERT INTO check_item VALUES(?,?,?,?,?)")) {
-                sql.setString(1,sid);sql.setString(2,item);sql.setString(3,did);sql.setString(4,field(base,"title"));
-                sql.setString(5,field(base,"itemId"));sql.executeUpdate();
+                sql.setString(1,sid);sql.setString(2,item);sql.setString(3,did);sql.setString(4,field(original,"title"));
+                sql.setString(5,baseItem);sql.executeUpdate();
             }
             try(var sql=c.prepareStatement("INSERT INTO rubric VALUES(?,?,?,?)")) {
-                sql.setString(1,sid);sql.setString(2,item);sql.setString(3,point);sql.setString(4,field(base,"title"));sql.executeUpdate();
+                sql.setString(1,sid);sql.setString(2,item);sql.setString(3,point);sql.setString(4,field(original,"title"));sql.executeUpdate();
             }
+        } else {
+            Object current=scalar(c,"SELECT coalesce(max(ordinal),0) FROM question WHERE sid=? AND item_id=?",sid,item);
+            ordinal=((Number)current).intValue()+1;
+            if(ordinal>2) throw new IllegalArgumentException("FOLLOW_UP_LIMIT");
         }
-        int ordinal=retest?0:1;
         try(var sql=c.prepareStatement("INSERT INTO question VALUES(?,?,?,?,?,1,?,'EXTENDED','VERIFIED')")) {
             sql.setString(1,sid);sql.setString(2,qid);sql.setString(3,item);sql.setString(4,did);sql.setInt(5,ordinal);
             sql.setString(6,String.valueOf(generated.get("prompt")));sql.executeUpdate();
         }
         try(var sql=c.prepareStatement("INSERT INTO question_source(sid,qid,source_id,revision_id,fragment_id) VALUES(?,?,?,?,?)")) {
-            sql.setString(1,sid);sql.setString(2,qid);sql.setString(3,java.util.UUID.randomUUID().toString());sql.setString(4,source.revision());sql.setString(5,source.fragment());sql.executeUpdate();
+            sql.setString(1,sid);sql.setString(2,qid);sql.setString(3,UUID.randomUUID().toString());sql.setString(4,source.revision());sql.setString(5,source.fragment());sql.executeUpdate();
         }
-        return Map.of("sessionId",sid,"draftId",did,"itemId",item,"questionId",qid,"pointId",point,
-                "title",field(base,"title"),"revisionId",source.revision(),"fragmentId",source.fragment(),"index",index,"retest",retest);
+        setCanonicalPosition(c,sid,did,qid,"PRESENTING");
+        return Map.ofEntries(Map.entry("sessionId",sid),Map.entry("draftId",did),Map.entry("itemId",item),
+                Map.entry("questionId",qid),Map.entry("pointId",point),Map.entry("title",field(base,"title")),
+                Map.entry("revisionId",source.revision()),Map.entry("fragmentId",source.fragment()),
+                Map.entry("index",index),Map.entry("retest",retest),Map.entry("ordinal",ordinal));
     }
 
-    private void saveCanonicalAnswer(java.sql.Connection c, String project, String scope, String key, String hash,
-                                     WorkspaceChecks.Source source,String action,
-                                     String answerText, Map<String,Object> evaluation, long now) throws SQLException {
+    private static String conclusionOf(String status,String action) {
+        return switch(status) {
+            case "SUPPORTED" -> "correct".equals(action)?"ASSISTED":"COMPLETE";
+            case "INCOMPLETE","INCORRECT","UNCERTAIN" -> status;
+            default -> throw new IllegalArgumentException("INVALID_EVALUATION_STATUS");
+        };
+    }
+
+    private static String judgementOf(String status) {
+        return switch(status) {
+            case "SUPPORTED" -> "COVERED";
+            case "INCOMPLETE","INCORRECT","UNCERTAIN" -> status;
+            default -> throw new IllegalArgumentException("INVALID_EVALUATION_STATUS");
+        };
+    }
+
+    private static String masteryOf(String conclusion) {
+        return switch(conclusion) {
+            case "COMPLETE" -> "PASSED";
+            case "ASSISTED" -> "IN_PROGRESS";
+            default -> "NEEDS_REVIEW";
+        };
+    }
+
+    private static String decisionOf(String conclusion) {
+        return switch(conclusion) {
+            case "COMPLETE","ASSISTED" -> "PASSED";
+            case "INCOMPLETE","INCORRECT" -> "FOLLOW_UP";
+            default -> "NEEDS_REVIEW";
+        };
+    }
+
+    private void saveCanonicalAnswer(Connection c, String project, String scope, String key, String hash,
+                                     WorkspaceChecks.Source source,String action,String requestId,
+                                     String answerText, Map<String,Object> evaluation, long elapsedDelta, long now) throws SQLException {
         var session = stored(c,project,scope,"session");
         String questionKind="correct".equals(action)?"follow":"retest-answer".equals(action)?"retestQuestion":"question";
         var questionRecord=stored(c,project,key,questionKind);
-        if (session == null || questionRecord == null) throw new IllegalStateException("CANONICAL_SESSION_MISSING");
+        if (session == null || questionRecord == null || !questionRecord.path("canonical").isObject())
+            throw new IllegalStateException("CANONICAL_SESSION_MISSING");
         var canonical = questionRecord.path("canonical");
-        String sid = field(session,"sessionId"), did = field(session,"draftId");
+        String sid = field(session,"sessionId"), did = ensureCanonicalDraft(c,project,scope);
         String qid = field(canonical,"questionId"), item = field(canonical,"itemId"), point = field(canonical,"pointId");
-        String aid = java.util.UUID.randomUUID().toString(), tid = java.util.UUID.randomUUID().toString();
-        String eid = java.util.UUID.randomUUID().toString();
-        long tick = Math.max(0, System.nanoTime() / 1_000_000L);
+        String aid = UUID.randomUUID().toString(), tid = UUID.randomUUID().toString();
+        String eid = UUID.randomUUID().toString();
+        long duration=Math.max(0,Math.min(1_800_000L,elapsedDelta));
+        String status = String.valueOf(evaluation.get("status"));
+        String conclusion=conclusionOf(status,action), judgement=judgementOf(status);
+        String assistance="correct".equals(action)?"ASSISTED":"INDEPENDENT";
+        long tick=Math.max(0,now);
+        long cv=((Number)scalar(c,"SELECT cv FROM draft WHERE sid=? AND did=?",sid,did)).longValue();
         try (var sql = c.prepareStatement("""
                 INSERT INTO answer(sid,aid,qid,did,input_version,input_mode,keep_audio,keep_transcript,
-                    confirmed_text,duration_ms,accepted_at) VALUES(?,?,?,?,1,'TEXT',0,0,?,0,?)
+                    confirmed_text,duration_ms,accepted_at) VALUES(?,?,?,?,1,'TEXT',0,0,?,?,?)
                 """)) {
             sql.setString(1,sid); sql.setString(2,aid); sql.setString(3,qid); sql.setString(4,did);
-            sql.setString(5,answerText); sql.setLong(6,now); sql.executeUpdate();
+            sql.setString(5,answerText); sql.setLong(6,duration); sql.setLong(7,now); sql.executeUpdate();
         }
         try (var sql = c.prepareStatement("""
                 INSERT INTO attempt(sid,tid,aid,did,previous_tid,state,reason,retryable,start_tick,deadline_tick)
@@ -684,71 +1157,161 @@ final class LivePractice {
             sql.setString(1,sid); sql.setString(2,tid); sql.setString(3,aid); sql.setString(4,did);
             sql.setLong(5,tick); sql.setLong(6,tick + 60_000L); sql.executeUpdate();
         }
-        try (var sql = c.prepareStatement("UPDATE attempt SET state='RUNNING' WHERE sid=? AND tid=? AND state='QUEUED'")) {
-            sql.setString(1,sid); sql.setString(2,tid); sql.executeUpdate();
-        }
+        update(c,"UPDATE attempt SET state='RUNNING' WHERE sid=? AND tid=? AND state='QUEUED'",sid,tid);
         try (var sql = c.prepareStatement("INSERT INTO answer_receipt VALUES(?,?,?,?,?,?,?)")) {
-            sql.setString(1,sid); sql.setString(2, "model:" + key + ":" + action); sql.setString(3,did); sql.setString(4,aid);
-            sql.setString(5,tid); sql.setString(6,hash); sql.setLong(7,1); sql.executeUpdate();
+            sql.setString(1,sid); sql.setString(2,requestId); sql.setString(3,did); sql.setString(4,aid);
+            sql.setString(5,tid); sql.setString(6,hash); sql.setLong(7,cv+1); sql.executeUpdate();
         }
-        try (var sql = c.prepareStatement("UPDATE attempt SET state='COMPLETED' WHERE sid=? AND tid=? AND state='RUNNING'")) {
-            sql.setString(1,sid); sql.setString(2,tid); sql.executeUpdate();
+        update(c,"UPDATE attempt SET state='COMPLETED' WHERE sid=? AND tid=? AND state='RUNNING'",sid,tid);
+        if(update(c,"UPDATE draft SET cv=cv+1,cp=cp+1 WHERE sid=? AND did=? AND state='ACTIVE'",sid,did)!=1) throw new IllegalStateException("CANONICAL_STALE");
+        try (var sql = c.prepareStatement("INSERT INTO evaluation(sid,eid,aid,did,tid,reviewed_eid,review_reason,conclusion,gap_reason) VALUES(?,?,?,?,?,NULL,NULL,?,?)")) {
+            sql.setString(1,sid); sql.setString(2,eid); sql.setString(3,aid); sql.setString(4,did); sql.setString(5,tid);
+            sql.setString(6,conclusion); sql.setString(7,"UNCERTAIN".equals(status)?"UNCERTAIN":null);
+            sql.executeUpdate();
         }
-        String status = String.valueOf(evaluation.get("status"));
-        try (var sql = c.prepareStatement("INSERT INTO evaluation(sid,eid,aid,did,tid,reviewed_eid,review_reason,conclusion,gap_reason) VALUES(?,?,?,?,?,NULL,NULL,?,NULL)")) {
-            sql.setString(1,sid); sql.setString(2,eid); sql.setString(3,aid); sql.setString(4,did); sql.setString(5,tid); sql.setString(6,status); sql.executeUpdate();
-        }
-        int independent="correct".equals(action)?0:1;
+        int independent="INDEPENDENT".equals(assistance)?1:0;
         try (var sql = c.prepareStatement("INSERT INTO finding VALUES(?,?,?,?,?,?,?,?)")) {
             sql.setString(1,sid); sql.setString(2,eid); sql.setString(3,point); sql.setString(4,item);
-            sql.setString(5,status); sql.setString(6,answerText); sql.setInt(7,independent); sql.setString(8,String.valueOf(evaluation.get("detail"))); sql.executeUpdate();
+            sql.setString(5,judgement); sql.setString(6,answerText); sql.setInt(7,independent); sql.setString(8,String.valueOf(evaluation.get("detail"))); sql.executeUpdate();
+        }
+        long seq=((Number)scalar(c,"SELECT coalesce(max(seq),0)+1 FROM interaction WHERE sid=? AND item_id=?",sid,item)).longValue();
+        ObjectNode payload=JSON.createObjectNode().put("answerId",aid).put("assistance",assistance);
+        try (var sql = c.prepareStatement("INSERT INTO interaction VALUES(?,?,?,?,?,?,'ANSWER',?,?)")) {
+            sql.setString(1,sid); sql.setString(2,item); sql.setLong(3,seq); sql.setString(4,qid); sql.setString(5,did);
+            sql.setString(6,"answer:"+aid); sql.setLong(7,now); sql.setString(8,payload.toString()); sql.executeUpdate();
+        }
+        int codePoints=answerText.codePointCount(0,answerText.length());
+        try (var sql = c.prepareStatement("INSERT INTO answer_evidence VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")) {
+            sql.setString(1,sid); sql.setString(2,eid); sql.setString(3,point); sql.setString(4,item); sql.setString(5,aid); sql.setString(6,qid);
+            sql.setLong(7,seq); sql.setInt(8,0); sql.setInt(9,codePoints); sql.setString(10,answerText); sql.setInt(11,independent);
+            sql.setString(12,"回答原句与确认稿逐字核对"); sql.executeUpdate();
         }
         var sourceSnapshot = JSON.createObjectNode().put("revisionId",source.revision())
                 .put("fragmentId",source.fragment()).put("start",source.start()).put("end",source.end())
-                .put("text",source.markdown());
+                .put("quote",source.markdown()).put("text",source.markdown());
         try (var sql = c.prepareStatement("INSERT INTO citation VALUES(?,?,?,0,?)")) {
             sql.setString(1,sid); sql.setString(2,eid); sql.setString(3,point); sql.setString(4,sourceSnapshot.toString()); sql.executeUpdate();
         }
         try (var sql = c.prepareStatement("INSERT INTO adoption VALUES(?,?,?,?) ON CONFLICT(sid,did,aid) DO UPDATE SET eid=excluded.eid")) {
             sql.setString(1,sid); sql.setString(2,did); sql.setString(3,aid); sql.setString(4,eid); sql.executeUpdate();
         }
-        try (var sql = c.prepareStatement("INSERT INTO progress VALUES(?,?,?, ?,0,0) ON CONFLICT(sid,did,item_id) DO UPDATE SET mastery=excluded.mastery")) {
-            sql.setString(1,sid); sql.setString(2,did); sql.setString(3,item); sql.setString(4,status); sql.executeUpdate();
+        try (var sql = c.prepareStatement("INSERT INTO progress VALUES(?,?,?,?,0,?) ON CONFLICT(sid,did,item_id) DO UPDATE SET mastery=excluded.mastery,elapsed_ms=excluded.elapsed_ms")) {
+            sql.setString(1,sid); sql.setString(2,did); sql.setString(3,item); sql.setString(4,masteryOf(conclusion)); sql.setLong(5,duration); sql.executeUpdate();
+        }
+        try (var sql = c.prepareStatement("INSERT INTO advancement VALUES(?,?,?,?,?,?,?,NULL) ON CONFLICT(sid,item_id,qid) DO UPDATE SET eid=excluded.eid,decision=excluded.decision")) {
+            sql.setString(1,sid); sql.setString(2,qid); sql.setString(3,item); sql.setString(4,did); sql.setString(5,aid);
+            sql.setString(6,eid); sql.setString(7,decisionOf(conclusion)); sql.executeUpdate();
         }
         String receiptKey=key+":"+action;
         WorkspaceChecks.saveReceipt(c,"practice.canonicalAnswer",project,receiptKey,hash,
-                Map.of("answerId",aid,"attemptId",tid,"evaluationId",eid,"questionId",qid,"answer",answerText));
+                Map.of("answerId",aid,"attemptId",tid,"evaluationId",eid,"questionId",qid,"answer",answerText,"conclusion",conclusion));
     }
 
     private void saveCanonicalReview(java.sql.Connection c,String project,String scope,String key,String hash,
-                                     JsonNode reviewed,long now) throws SQLException {
+                                     WorkspaceChecks.Source source, JsonNode reviewed,long now) throws SQLException {
         var session=stored(c,project,scope,"session");
         var accepted=stored(c,project,key+":evaluate","canonicalAnswer");
         if(session==null||accepted==null) throw new IllegalStateException("CANONICAL_ANSWER_MISSING");
-        String sid=field(session,"sessionId"),did=field(session,"draftId"),aid=field(accepted,"answerId");
-        String prior=field(accepted,"evaluationId"),eid=java.util.UUID.randomUUID().toString();
+        String sid=field(session,"sessionId"),did=ensureCanonicalDraft(c,project,scope),aid=field(accepted,"answerId");
+        String prior=field(accepted,"evaluationId"),eid=UUID.randomUUID().toString();
         var question=stored(c,project,key,"question");var canonical=question.path("canonical");
-        String item=field(canonical,"itemId"),point=field(canonical,"pointId");
-        try(var sql=c.prepareStatement("INSERT INTO evaluation(sid,eid,aid,did,tid,reviewed_eid,review_reason,conclusion,gap_reason) VALUES(?,?,?,?,NULL,?,?,?,NULL)")) {
-            sql.setString(1,sid);sql.setString(2,eid);sql.setString(3,aid);sql.setString(4,did);sql.setString(5,prior);
-            sql.setString(6,field(reviewed,"reason"));sql.setString(7,field(reviewed,"status"));sql.executeUpdate();
+        if(!canonical.isObject()) throw new IllegalStateException("CANONICAL_QUESTION_MISSING");
+        String item=field(canonical,"itemId"),point=field(canonical,"pointId"),qid=field(canonical,"questionId");
+        String status=field(reviewed,"status");
+        String conclusion=conclusionOf(status,"reassess"),judgement=judgementOf(status);
+        int independent=((Number)scalar(c,"SELECT coalesce(min(independent),1) FROM finding WHERE sid=? AND eid=?",sid,prior)).intValue();
+        try(var sql=c.prepareStatement("INSERT INTO evaluation(sid,eid,aid,did,tid,reviewed_eid,review_reason,conclusion,gap_reason) VALUES(?,?,?,?,NULL,?,?,?,?)")) {
+            sql.setString(1,sid);sql.setString(2,eid);sql.setString(3,aid);sql.setString(4,did);
+            sql.setString(5,prior);sql.setString(6,field(reviewed,"reason"));sql.setString(7,conclusion);
+            sql.setString(8,"UNCERTAIN".equals(status)?"UNCERTAIN":null);sql.executeUpdate();
         }
-        try(var sql=c.prepareStatement("INSERT INTO finding VALUES(?,?,?,?,?,?,1,?)")) {
+        try(var sql=c.prepareStatement("INSERT INTO finding VALUES(?,?,?,?,?,?,?,?)")) {
             sql.setString(1,sid);sql.setString(2,eid);sql.setString(3,point);sql.setString(4,item);
-            sql.setString(5,field(reviewed,"status"));sql.setString(6,field(accepted,"answer"));sql.setString(7,field(reviewed,"detail"));sql.executeUpdate();
+            sql.setString(5,judgement);sql.setString(6,field(accepted,"answer"));sql.setInt(7,independent);sql.setString(8,field(reviewed,"detail"));sql.executeUpdate();
         }
-        var sourceSnapshot=JSON.createObjectNode().put("revisionId",field(canonical,"revisionId"))
-                .put("fragmentId",field(canonical,"fragmentId"));
+        Object seqValue=scalar(c,"SELECT seq FROM interaction WHERE sid=? AND item_id=? AND event_key=? ORDER BY seq DESC LIMIT 1",sid,item,"answer:"+aid);
+        if(seqValue==null) throw new IllegalStateException("CANONICAL_INTERACTION_MISSING");
+        long seq=((Number)seqValue).longValue();
+        String answerText=field(accepted,"answer");
+        int codePoints=answerText.codePointCount(0,answerText.length());
+        try(var sql=c.prepareStatement("INSERT INTO answer_evidence VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")) {
+            sql.setString(1,sid);sql.setString(2,eid);sql.setString(3,point);sql.setString(4,item);sql.setString(5,aid);sql.setString(6,qid);
+            sql.setLong(7,seq);sql.setInt(8,0);sql.setInt(9,codePoints);sql.setString(10,answerText);sql.setInt(11,independent);
+            sql.setString(12,"复核沿用原回答引文");sql.executeUpdate();
+        }
+        var snapshot=JSON.createObjectNode().put("revisionId",source.revision()).put("fragmentId",source.fragment())
+                .put("start",source.start()).put("end",source.end()).put("quote",source.markdown()).put("text",source.markdown());
         try(var sql=c.prepareStatement("INSERT INTO citation VALUES(?,?,?,0,?)")) {
-            sql.setString(1,sid);sql.setString(2,eid);sql.setString(3,point);sql.setString(4,sourceSnapshot.toString());sql.executeUpdate();
+            sql.setString(1,sid);sql.setString(2,eid);sql.setString(3,point);sql.setString(4,snapshot.toString());sql.executeUpdate();
         }
-        try(var sql=c.prepareStatement("UPDATE adoption SET eid=? WHERE sid=? AND did=? AND aid=?")) {
-            sql.setString(1,eid);sql.setString(2,sid);sql.setString(3,did);sql.setString(4,aid);sql.executeUpdate();
+        try(var sql=c.prepareStatement("INSERT INTO adoption VALUES(?,?,?,?) ON CONFLICT(sid,did,aid) DO UPDATE SET eid=excluded.eid")) {
+            sql.setString(1,sid);sql.setString(2,did);sql.setString(3,aid);sql.setString(4,eid);sql.executeUpdate();
         }
-        try(var sql=c.prepareStatement("UPDATE progress SET mastery=? WHERE sid=? AND did=? AND item_id=?")) {
-            sql.setString(1,field(reviewed,"status"));sql.setString(2,sid);sql.setString(3,did);sql.setString(4,item);sql.executeUpdate();
+        try(var sql=c.prepareStatement("INSERT INTO progress VALUES(?,?,?,?,0,0) ON CONFLICT(sid,did,item_id) DO UPDATE SET mastery=excluded.mastery")) {
+            sql.setString(1,sid);sql.setString(2,did);sql.setString(3,item);sql.setString(4,masteryOf(conclusion));sql.executeUpdate();
+        }
+        try(var sql=c.prepareStatement("INSERT INTO advancement VALUES(?,?,?,?,?,?,?,NULL) ON CONFLICT(sid,item_id,qid) DO NOTHING")) {
+            sql.setString(1,sid);sql.setString(2,qid);sql.setString(3,item);sql.setString(4,did);sql.setString(5,aid);
+            sql.setString(6,eid);sql.setString(7,decisionOf(conclusion));sql.executeUpdate();
         }
         WorkspaceChecks.saveReceipt(c,"practice.canonicalReview",project,key,hash,Map.of("evaluationId",eid,"reviewedEvaluationId",prior));
+    }
+
+    private static String summaryVersion(String reference) {
+        if(reference==null) return "0";
+        var matcher=java.util.regex.Pattern.compile(".*-v([1-9][0-9]{0,8})-[a-f0-9]{64}\\.md").matcher(reference);
+        return matcher.matches()?matcher.group(1):"0";
+    }
+
+    private String publishSummary(String sid,String save,int version,String markdown) throws IOException {
+        byte[] bytes=markdown.getBytes(StandardCharsets.UTF_8);
+        String reference=sid+"-"+save+"-v"+version+"-"+ImportFiles.sha(bytes)+".md";
+        Files.createDirectories(summaries);
+        Path path=summaries.resolve(reference);
+        Path temporary=Files.createTempFile(summaries,"summary-",".tmp");
+        try {
+            Files.write(temporary,bytes);
+            Files.move(temporary,path,StandardCopyOption.ATOMIC_MOVE);
+        } finally { Files.deleteIfExists(temporary); }
+        return reference;
+    }
+
+    private void saveCanonicalSummary(Connection c,String project,String scope,String markdown,long now) throws SQLException {
+        var session=stored(c,project,scope,"session");
+        if(session==null) return;
+        String sid=field(session,"sessionId");
+        var existing=stored(c,project,scope,"canonicalSummary");
+        if(existing!=null) {
+            String save=field(existing,"savepointId");
+            int version=Integer.parseInt(summaryVersion(field(existing,"fileRef")))+1;
+            try {
+                String ref=publishSummary(sid,save,version,markdown);
+                update(c,"UPDATE summary_task SET state='SUCCEEDED',file_ref=? WHERE sid=? AND save_id=?",ref,sid,save);
+                WorkspaceChecks.saveReceipt(c,"practice.canonicalSummary",project,scope,
+                        ImportFiles.sha((sid+"/"+save+"/"+version).getBytes(StandardCharsets.UTF_8)),
+                        Map.of("sessionId",sid,"savepointId",save,"fileRef",ref,"version",version));
+            } catch(IOException error) { throw new IllegalStateException("SUMMARY_WRITE_FAILED",error); }
+            return;
+        }
+        String did=ensureCanonicalDraft(c,project,scope);
+        String raw=queryString(c,"SELECT position_json FROM draft WHERE sid=? AND did=? AND state='ACTIVE'",sid,did);
+        if(raw==null) throw new IllegalStateException("CANONICAL_DRAFT_MISSING");
+        ObjectNode position=(ObjectNode)JSON.readTree(raw);
+        position.withObject("presentation").put("phase","ENDED").put("canContinue",false);
+        long cv=((Number)scalar(c,"SELECT cv FROM draft WHERE sid=? AND did=?",sid,did)).longValue();
+        long cp=((Number)scalar(c,"SELECT cp FROM draft WHERE sid=? AND did=?",sid,did)).longValue();
+        String save=UUID.randomUUID().toString();
+        update(c,"INSERT INTO savepoint_record VALUES(?,?,?,?,1)",sid,save,did,now);
+        if(update(c,"UPDATE draft SET state='SAVED',cp=cp+1,position_json=? WHERE sid=? AND did=? AND state='ACTIVE' AND cv=? AND cp=?",
+                position.toString(),sid,did,cv,cp)!=1) throw new IllegalStateException("CANONICAL_STALE");
+        update(c,"UPDATE session SET head_save_id=? WHERE sid=?",save,sid);
+        try {
+            String ref=publishSummary(sid,save,1,markdown);
+            update(c,"INSERT INTO summary_task(audience,sid,save_id,state,file_ref) VALUES('FULL',?,?,'SUCCEEDED',?)",sid,save,ref);
+            WorkspaceChecks.saveReceipt(c,"practice.canonicalSummary",project,scope,
+                    ImportFiles.sha((sid+"/"+save+"/1").getBytes(StandardCharsets.UTF_8)),
+                    Map.of("sessionId",sid,"savepointId",save,"fileRef",ref,"version",1));
+        } catch(IOException error) { throw new IllegalStateException("SUMMARY_WRITE_FAILED",error); }
     }
 
     private static String field(JsonNode node,String key) {

@@ -48,12 +48,16 @@ public final class MarkdownCheckWorkflow {
             if(!values.isArray()||values.isEmpty())throw new IllegalArgumentException();
             var points=new java.util.ArrayList<KnowledgePoint>();
             var seen=new java.util.HashSet<String>();
+            int previousEnd=-1;
             for(var value:values) {
                 if(!value.isObject()||!value.propertyNames().stream().allMatch(Set.of("title","start","end","quote")::contains))
                     throw new IllegalArgumentException();
                 var point=new KnowledgePoint(text(value,"title"),evidence(value,source));
                 if(point.title().length()>100||!seen.add(point.title()+"/"+point.evidence().start()+"/"+point.evidence().end()))
                     throw new IllegalArgumentException();
+                if(point.evidence().start()<previousEnd)
+                    throw new IllegalArgumentException("Evidence points must be ordered and non-overlapping");
+                previousEnd=point.evidence().end();
                 points.add(point);
             }
             return java.util.List.copyOf(points);

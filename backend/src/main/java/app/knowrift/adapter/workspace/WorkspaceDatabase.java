@@ -86,6 +86,8 @@ public final class WorkspaceDatabase {
 
     long now() { return clock.millis(); }
 
+    Path workspaceDirectory() { return directory; }
+
     Connection connect() throws SQLException {
         return connect(jdbcUrl);
     }
