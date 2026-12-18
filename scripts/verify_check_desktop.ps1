@@ -42,6 +42,31 @@ if ($VerifyHybrid) {
         $result.searchError = $_.ToString()
     }
 }
+if ($VerifyWorkspace) {
+    $null = Wait-KnowriftUi { Find-KnowriftButton '开始日常检验' } 'saved materials'
+    Save-KnowriftScreen '00-scope.png'
+}
+if ($VerifyInsights) {
+    $hwnd = $script:app.MainWindowHandle
+    [void][KnowriftPickerAutomation]::ShowWindow($hwnd, 9)
+    if (![KnowriftPickerAutomation]::SetWindowPos($hwnd,[IntPtr]::Zero,0,0,850,670,0x14)) {
+        throw 'Unable to resize desktop for the insight drawer check.'
+    }
+    try {
+        $null = Wait-KnowriftUi { !(Find-KnowriftButton '关闭学习洞察') } 'inline panel collapsed after resize'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '学习洞察' } 'open narrow window drawer')
+        $null = Wait-KnowriftUi { Find-KnowriftButton '关闭学习洞察' } 'drawer visible'
+        Save-KnowriftScreen '00-compact-drawer.png'
+        [void][KnowriftPickerAutomation]::SetForegroundWindow($hwnd)
+        if ([KnowriftPickerAutomation]::GetForegroundWindow() -ne $hwnd) { throw 'Knowrift window is not foreground; skipped Escape input.' }
+        [Windows.Forms.SendKeys]::SendWait('{ESC}')
+        $null = Wait-KnowriftUi {
+            $trigger = Find-KnowriftButton '学习洞察'
+            if (!(Find-KnowriftButton '关闭学习洞察') -and $trigger -and $trigger.Current.HasKeyboardFocus) { $trigger }
+        } 'Escape closed the drawer and returned focus'
+        $result.steps += 'Resized to a narrow window, opened the insight drawer, and verified Escape returns focus.'
+    } finally { [void][KnowriftPickerAutomation]::ShowWindow($hwnd, 3) }
+}
 [IO.File]::WriteAllText((Join-Path $workspace 'check-wait-material'), 'wait')
 Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '开始日常检验' } 'start check')
 $null = Wait-KnowriftUi { Find-KnowriftText '等待资料就绪' } 'waiting for material'
@@ -66,7 +91,10 @@ $result.waiting = [ordered]@{
     readyPhase = $ready.phase; readyQuestions = $ready.questions; readyShown = $ready.shown; readyElapsedMs = $ready.elapsed
 }
 $field = Wait-KnowriftUi { Find-KnowriftAnswer } 'visible question and editor'
+$checklistToggle = Find-KnowriftButton '检验清单与说明'
+if ($checklistToggle) { Invoke-KnowriftButton $checklistToggle }
 $null = Wait-KnowriftUi { Find-KnowriftText '线程共享边界' } 'two-item checklist'
+if ($checklistToggle) { Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '检验清单与说明' } 'close checklist') }
 $null = Wait-KnowriftUi { Find-KnowriftText '不同进程如何隔离各自的地址空间' } 'first question'
 $null = Wait-KnowriftUi { (Read-KnowriftCheck).elapsed -gt 0 } 'first timed checkpoint'
 $result.initial = Read-KnowriftCheck

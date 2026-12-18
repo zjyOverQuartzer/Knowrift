@@ -6,6 +6,8 @@ param(
     [switch]$EvaluationRun,
     [switch]$SaveAndHistory,
     [switch]$VerifySummary,
+    [switch]$VerifyWorkspace,
+    [switch]$VerifyInsights,
     [switch]$VerifyLocalFeedback,
     [switch]$VerifyHints,
     [switch]$VerifyHybrid,
@@ -22,6 +24,11 @@ using System;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class KnowriftPickerAutomation {
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, [Out] int[] rect);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int command);
     private delegate bool ChildCallback(IntPtr hwnd, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr dialog, ChildCallback callback, IntPtr data);
@@ -106,16 +113,21 @@ function Wait-KnowriftUi ([scriptblock]$Find, [string]$Label, [int]$Seconds = 22
 function Find-KnowriftButton ([string]$Name) {
     Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
         $pattern = $null
-        $_.Current.Name -eq $Name -and $_.Current.IsEnabled -and
+        ($_.Current.Name -eq $Name -or ($Name -eq '学习盲点' -and $_.Current.Name.StartsWith('学习盲点'))) -and $_.Current.IsEnabled -and
         $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
         ($_.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern) -or
-         $_.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern))
+         $_.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern) -or
+         $_.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern))
     } | Select-Object -First 1
 }
 function Invoke-KnowriftButton ($Button) {
     $pattern = $null
     if ($Button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
         $pattern.Invoke()
+    } elseif ($Button.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        if ($pattern.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) {
+            $pattern.Collapse()
+        } else { $pattern.Expand() }
     } else {
         $Button.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     }
@@ -125,12 +137,18 @@ function Find-KnowriftText ([string]$Text) {
         ([string]$_.Current.Name).Contains($Text)
     } | Select-Object -First 1
 }
-function Save-KnowriftScreen ([string]$File) {
-    $bounds = [Windows.Forms.Screen]::FromHandle($script:app.MainWindowHandle).Bounds
-    $bitmap = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+function Save-KnowriftScreen ([string]$File, [IntPtr]$Window = $script:app.MainWindowHandle) {
+    $bounds = [int[]]::new(4)
+    if (![KnowriftPickerAutomation]::GetWindowRect($Window, $bounds)) { throw 'No window bounds' }
+    $bitmap = [Drawing.Bitmap]::new(($bounds[2]-$bounds[0]), ($bounds[3]-$bounds[1]))
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
     try {
-        $graphics.CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size)
+        $dc = $graphics.GetHdc()
+        try {
+            if (![KnowriftPickerAutomation]::PrintWindow($Window, $dc, 2)) {
+                throw 'Unable to capture the Knowrift window'
+            }
+        } finally { $graphics.ReleaseHdc($dc) }
         $bitmap.Save((Join-Path $root $File), [Drawing.Imaging.ImageFormat]::Png)
     } catch {
         if (!$VerifyReconciliation -and !$EvaluationRun) { throw }
@@ -168,7 +186,7 @@ function Select-KnowriftFile ([string]$File, [int]$Count) {
             $_.Current.ClassName -eq '#32770'
         } | Select-Object -First 1
     } 'native file picker'
-    if ($Count -eq 1) { Save-KnowriftScreen '00-native-file-picker.png' }
+    if ($Count -eq 1) { Save-KnowriftScreen '00-native-file-picker.png' ([IntPtr]$dialog.Current.NativeWindowHandle) }
     # The native dialog exposes its controls as generic panes to UI Automation.
     if (![KnowriftPickerAutomation]::Submit([IntPtr]$dialog.Current.NativeWindowHandle, $File)) {
         throw 'Unable to submit the filename through native dialog controls'
@@ -205,6 +223,26 @@ try {
     if ($VerifySummary) { Save-KnowriftScreen '00-workspace.png' }
     $inputField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($project)
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '创建项目' } 'create project')
+    if ($VerifyWorkspace) {
+        $null = Wait-KnowriftUi { Find-KnowriftButton '选择学习资料（可多选）' } 'open project'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '收起侧栏' } 'collapse sidebar')
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '工作台' } 'home breadcrumb')
+        $searchBox = Wait-KnowriftUi {
+            Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+                $_.Current.Name -eq '搜索项目' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit'
+            } | Select-Object -First 1
+        } 'project search'
+        $searchBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('no-match-test')
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '清空搜索' } 'clear project search')
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '列表视图' } 'list view')
+        $null = Wait-KnowriftUi { Find-KnowriftButton $project } 'project in list'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '卡片视图' } 'grid view')
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '展开侧栏' } 'expand sidebar')
+        $null = Wait-KnowriftUi { Find-KnowriftButton '收起侧栏' } 'expanded sidebar'
+        Save-KnowriftScreen '00-library.png'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton $project } 'reopen project')
+        $result.steps += 'Collapsed and expanded sidebar, cleared empty search, switched list and grid, reopened project.'
+    }
     Select-KnowriftFile $first 1
     if ($VerifySummary) { Save-KnowriftScreen '00-imported.png' }
     if ($DailyCheck) {

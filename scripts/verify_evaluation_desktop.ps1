@@ -50,6 +50,7 @@ $firstAnswer = if ($VerifyHints) { '进程拥有独立的地址空间。' } else
 $secondAnswer = if ($VerifyLocalFeedback) { '同一进程内的线程各有独立的地址空间。' } else { '同一进程内的线程共享地址空间。' }
 try {
     $null = Wait-KnowriftUi { Find-KnowriftAnswer } 'first question editor'
+    Wait-CheckText '第 1 / 2 题' 'first main question progress'
     $null = Wait-KnowriftUi { Find-KnowriftButton '确认提交' } 'first submission enabled'
     $result.steps += 'Entered first synthetic question from the original project and daily check flow.'
     Save-KnowriftScreen '01-first-question.png'
@@ -118,6 +119,10 @@ try {
     if ($VerifyLocalFeedback) {
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'next-question' } 'enabled progression button')
         Wait-CheckText '请补充：不同进程的地址空间是什么关系？' 'first follow-up question'
+        Wait-CheckText '第 1 / 2 题' 'follow-up keeps main question progress'
+        Wait-CheckText '本题前面的问答' 'follow-up context'
+        Wait-CheckText $firstAnswer 'prior confirmed answer in follow-up'
+        $result.steps += 'Follow-up retained its original confirmed answer within question one after resuming.'
         Wait-CheckPhase 'ANSWERING' 1
         Save-KnowriftScreen '03a-first-follow-up.png'
         Type-CheckAnswer '进程各有独立的地址空间。'
@@ -129,6 +134,8 @@ try {
     }
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'next-question' } 'enabled progression button')
     $null = Wait-KnowriftUi { Find-KnowriftText '同一进程内的线程共享什么？' } 'second question visible'
+    Wait-CheckText '第 2 / 2 题' 'second main question progress'
+    if (Find-KnowriftText '本题前面的问答') { throw 'The previous main question appeared in the new question.' }
     Wait-CheckPhase 'ANSWERING' $(if ($VerifyLocalFeedback) { 2 } else { 1 })
     $field = Wait-KnowriftUi { Find-KnowriftAnswer } 'second question editor unlocked'
     if ($field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.IsReadOnly) {
@@ -143,6 +150,25 @@ try {
     Wait-CheckText '回答已接收' 'second answer accepted'
     Wait-CheckText '逐要点评价已完成' 'second evaluation feedback'
     if ($VerifyLocalFeedback) { Wait-CheckText '存在关键错误' 'second answer incorrect' }
+    if ($VerifyInsights) {
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '学习洞察' } 'open study insights')
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '学习盲点' } 'open blind spots')
+        $spot = Wait-KnowriftUi {
+            Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+                $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
+                    $_.Current.Name -like '答错*线程*'
+            } | Select-Object -First 1
+        } 'current scope incorrect answer'
+        Save-KnowriftScreen '04b-blind-spots.png'
+        Invoke-KnowriftButton $spot
+        Wait-CheckText '评价依据' 'evidence tab loaded'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '打开资料原文' } 'open original from evidence')
+        Wait-CheckText '资料原文' 'source reader opened'
+        Save-KnowriftScreen '04c-evidence.png'
+        $close = Find-KnowriftButton '关闭学习洞察'
+        if ($close) { Invoke-KnowriftButton $close }
+        $result.steps += 'Found the current-scope incorrect answer in learning insights and opened source evidence.'
+    }
     $null = Wait-KnowriftUi { Find-CheckButton 'next-question' } 'final completion action'
     if ($VerifyLocalFeedback) {
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'next-question' } 'enabled progression button')
