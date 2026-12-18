@@ -26,7 +26,8 @@ test('IME confirmation leaves Enter with the candidate picker and keeps the fina
 
 vi.mock('../src/bridge/checks', async importOriginal => ({
   ...await importOriginal<typeof import('../src/bridge/checks')>(),
-  answerReceipt: vi.fn(), submitAnswer: vi.fn(),
+  answerReceipt: vi.fn(), submitAnswer: vi.fn(), pendingAnswer: vi.fn(),
+  readCheck: vi.fn(), checkItems: vi.fn(), follow: vi.fn(), present: vi.fn(), clock: vi.fn(), pauseCheck: vi.fn(),
 }))
 
 test('S16: a shortcut and repeated button clicks share the lock until a definitive refusal', async () => {
@@ -66,4 +67,46 @@ test('S16: a shortcut and repeated button clicks share the lock until a definiti
   await page.reconcile()
   expect(page.lock.value).toBe('NONE')
   expect(page.text.value).toBe('原稿')
+})
+
+test('WAITING keeps polling without presenting a stem or starting the clock', async () => {
+  vi.stubGlobal('document', { hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  const bridge = await import('../src/bridge/checks')
+  const waitingPair = {
+    snapshot: {
+      coreInstanceId: 'core', streamId: 'stream', cursor: 0, tasks: [],
+      session: {
+        sessionId: 'S', draftId: 'draft', contentVersion: 0, checkpointVersion: 0,
+        presentation: { presentationId: 'waiting', elapsedMs: 0, phase: 'WAITING' },
+      },
+    },
+    visible: { allowedActions: ['EXIT'], reviews: [] },
+  }
+  vi.mocked(bridge.readCheck).mockResolvedValue(waitingPair as never)
+  vi.mocked(bridge.checkItems).mockResolvedValue({ items: [] })
+  vi.mocked(bridge.follow).mockReturnValue(new Promise(() => {}))
+  vi.mocked(bridge.pendingAnswer).mockResolvedValue(null)
+  const setup = (DailyCheck as unknown as { setup: (props: object, context: object) => {
+    pulse(): Promise<void>
+    pair: { value?: typeof waitingPair }
+    elapsed: { value: number }
+    connected: { value: boolean }
+    canSubmit: { value: boolean }
+    lock: { value: string }
+  } }).setup
+  const page = setup({ ready: true, project: 'P', session: 'S' }, { expose: vi.fn(), emit: vi.fn() })
+  page.lock.value = 'NONE'
+  await page.pulse()
+  expect(page.pair.value?.snapshot.session.presentation.phase).toBe('WAITING')
+  expect(page.elapsed.value).toBe(0)
+  expect(page.canSubmit.value).toBe(false)
+  const reads = vi.mocked(bridge.readCheck).mock.calls.length
+  expect(reads).toBe(1)
+  await page.pulse()
+  expect(vi.mocked(bridge.readCheck).mock.calls.length).toBe(reads + 1)
+  expect(page.elapsed.value).toBe(0)
+  expect(bridge.present).not.toHaveBeenCalled()
+  expect(bridge.clock).not.toHaveBeenCalled()
+  expect(bridge.pauseCheck).not.toHaveBeenCalled()
+  vi.unstubAllGlobals()
 })

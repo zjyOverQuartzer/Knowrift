@@ -309,17 +309,7 @@ fn manage(
                     } else {
                         let is_clock = scope["action"] == "clock";
                         if is_clock {
-                            let delta = last_check
-                                .take()
-                                .filter(|(old_instance, old_scope, _)| {
-                                    old_instance == &instance && old_scope == &scope
-                                })
-                                .map(|(_, _, before)| {
-                                    observed.saturating_duration_since(before).as_millis()
-                                })
-                                .filter(|delta| *delta <= 1350)
-                                .unwrap_or(0);
-                            last_check = Some((instance.clone(), scope.clone(), observed));
+                            let delta = clock_delta(&mut last_check, &instance, &scope, observed);
                             scope["deltaMs"] = serde_json::json!(delta);
                         }
                         let result =
@@ -387,6 +377,22 @@ fn manage(
             }
         }
     }
+}
+
+fn clock_delta(
+    last_check: &mut Option<(String, serde_json::Value, Instant)>,
+    instance: &str,
+    scope: &serde_json::Value,
+    observed: Instant,
+) -> u64 {
+    let delta = last_check
+        .take()
+        .filter(|(old_instance, old_scope, _)| old_instance == instance && old_scope == scope)
+        .map(|(_, _, before)| observed.saturating_duration_since(before).as_millis())
+        .filter(|delta| *delta <= 1350)
+        .unwrap_or(0);
+    *last_check = Some((instance.to_owned(), scope.clone(), observed));
+    delta as u64
 }
 
 fn reap(child: &mut windows::Child) -> bool {
@@ -517,4 +523,107 @@ fn handshake(child: &mut windows::Child, database: &Path) -> Result<CoreClient, 
         std::thread::sleep(Duration::from_millis(20));
     }
     Err("START_TIMEOUT")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "knowrift-rust-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn wait_blocked(workspace: &Workspace, code: &str) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let state = workspace.state();
+            if state.phase == "blocked" && state.code == Some(code) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "core never reported {code}: {}", state.phase);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn pause_check_invalidates_stream_generation() {
+        let dir = temp_dir("generation");
+        let workspace = Workspace::start(dir.join("missing.exe"), dir.clone());
+        let first = workspace.begin_check_stream();
+        assert!(!first());
+        let second = workspace.begin_check_stream();
+        assert!(first(), "a newer check stream must cancel the earlier one");
+        assert!(!second());
+        workspace.pause_check();
+        assert!(second(), "leaving the page must cancel the live check stream");
+        let third = workspace.begin_check_stream();
+        assert!(!third());
+        workspace.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_releases_workspace_lock_and_clears_client() {
+        let dir = temp_dir("stop");
+        let lock_path = dir.join("workspace.lock");
+        let workspace = Workspace::start(dir.join("missing.exe"), dir.clone());
+        wait_blocked(&workspace, "CORE_FILES_MISSING");
+        assert_eq!(workspace.client().err(), Some("CORE_NOT_READY"));
+        assert!(
+            windows::lock(&lock_path).is_err(),
+            "workspace lock must stay held while the workspace is active"
+        );
+        let sender = workspace.check_sender();
+        assert_eq!(
+            sender("instance".into(), json!({"action": "clock"})).unwrap_err(),
+            "CORE_NOT_READY"
+        );
+        workspace.stop();
+        let released = windows::lock(&lock_path).expect("stop must release the workspace lock");
+        drop(released);
+        assert_eq!(workspace.client().err(), Some("CORE_NOT_READY"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clock_delta_resets_after_pause_and_ignores_stale_runs() {
+        let scope = json!({"action": "clock", "segmentId": "one"});
+        let other = json!({"action": "clock", "segmentId": "two"});
+        let start = Instant::now();
+        let mut last_check = None;
+        assert_eq!(clock_delta(&mut last_check, "core", &scope, start), 0);
+        assert!(last_check.is_some());
+
+        // PauseCheck clears last_check, so the next tick starts from zero.
+        last_check = None;
+        assert_eq!(
+            clock_delta(&mut last_check, "core", &scope, start + Duration::from_millis(40)),
+            0
+        );
+        let counted = clock_delta(&mut last_check, "core", &scope, start + Duration::from_millis(140));
+        assert_eq!(counted, 100);
+
+        // A gap beyond the bound is not charged.
+        let stale = clock_delta(&mut last_check, "core", &scope, start + Duration::from_millis(1540));
+        assert_eq!(stale, 0);
+
+        // A different clock scope cannot inherit the previous baseline.
+        let mismatch = clock_delta(&mut last_check, "core", &other, start + Duration::from_millis(1560));
+        assert_eq!(mismatch, 0);
+
+        // A restarted core instance cannot inherit the previous baseline either.
+        let restarted = clock_delta(&mut last_check, "new-core", &other, start + Duration::from_millis(1580));
+        assert_eq!(restarted, 0);
+        assert!(last_check.is_some());
+    }
 }

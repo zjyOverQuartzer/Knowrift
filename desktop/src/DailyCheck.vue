@@ -367,6 +367,13 @@ async function pulse() {
     }
     const current = pair.value
     if (!current) return
+    const phase = current.snapshot.session.presentation.phase
+    if (phase === 'WAITING') {
+      // Material is not ready yet: keep polling without presenting or starting the answer clock.
+      reread = true
+      failure.value = ''
+      return
+    }
     const attemptState = (current.visible.currentAttempt ?? current.snapshot.session.currentAttempt)?.state
     if (current.snapshot.session.presentation.phase === 'REVIEWING'
         || (current.visible.input?.kind === 'ACCEPTED' && ['QUEUED', 'RUNNING', 'PENDING'].includes(attemptState ?? ''))) {
@@ -393,7 +400,6 @@ async function pulse() {
     }
     if (!online || lock.value !== 'NONE') return
     connected.value = true
-    const phase = current.snapshot.session.presentation.phase
     if (phase === 'PRESENTING') {
       await nextTick()
       await new Promise(requestAnimationFrame)
@@ -536,6 +542,10 @@ onUnmounted(() => {
         <template v-if="checkFinished">
           <h3 role="status">两题检验已完成</h3>
           <p>点击「返回项目」，选择「保存并退出」，即可在历史中回看两题并编辑总结。</p>
+        </template>
+        <template v-else-if="pair.snapshot.session.presentation.phase === 'WAITING'">
+          <h3 role="status">等待资料就绪</h3>
+          <p class="check-time">所需资料尚未就绪，暂不展示题目，也不开始作答计时。就绪后会自动进入本题。</p>
         </template>
         <template v-else>
         <p v-if="!['NONE', 'CHECKING'].includes(lock)" class="check-time">本题用时 {{ (elapsed / 1000).toFixed(1) }} 秒</p>

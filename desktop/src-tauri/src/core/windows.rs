@@ -159,6 +159,12 @@ impl Child {
             environment.push(0);
         }
         environment.push(0);
+        unsafe { Self::spawn(&application, &mut command, &environment) }
+    }
+
+    // SAFETY: application, command and environment must be NUL-terminated UTF-16 buffers that
+    // stay alive for the duration of the call.
+    unsafe fn spawn(application: &[u16], command: &mut [u16], environment: &[u16]) -> io::Result<Self> {
         let (stdin_child, stdin_host) = pipe(false)?;
         let (stdout_host, stdout_child) = pipe(true)?;
         // All handles placed in the child list are inheritable, while the job and host ends are not.
@@ -236,6 +242,7 @@ impl Child {
         }
     }
 
+
     pub fn exited(&self) -> io::Result<bool> {
         match unsafe { WaitForSingleObject(raw(&self.process), 0) } {
             WAIT_OBJECT_0 => Ok(true),
@@ -293,5 +300,37 @@ impl Child {
             std::thread::sleep(Duration::from_millis(25));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reclaim_terminates_job_processes_and_drains_accounting() {
+        let program = Path::new(r"C:/Windows/System32/ping.exe");
+        if !program.is_file() {
+            println!("ping.exe unavailable; skipping Job Object reclaim test");
+            return;
+        }
+        let application = wide(program.as_os_str());
+        let mut command: Vec<u16> = format!("\"{}\" -n 60 127.0.0.1\0", program.display())
+            .encode_utf16()
+            .collect();
+        let environment = [0u16];
+        let mut child = unsafe { Child::spawn(&application, &mut command, &environment) }
+            .expect("spawn test process in Job Object");
+        assert!(child.active().unwrap() >= 1, "job must account the spawned process");
+        assert!(!child.exited().unwrap(), "ping must still be running");
+        child.reclaim(Duration::from_millis(50)).expect("reclaim must terminate the job");
+        assert_eq!(child.active().unwrap(), 0, "job must report no active processes");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !child.exited().unwrap() {
+            assert!(Instant::now() < deadline, "terminated process must be signalled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(child.input.is_none(), "reclaim must drop the child's stdin pipe");
+        child.reclaim(Duration::ZERO).expect("reclaim must be idempotent");
     }
 }

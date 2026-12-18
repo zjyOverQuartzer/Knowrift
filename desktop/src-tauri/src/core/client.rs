@@ -555,4 +555,144 @@ mod tests {
             Outcome::WrongScope
         ));
     }
+
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        let mut bytes = Vec::new();
+        let mut byte = [0u8; 1];
+        while !bytes.ends_with(b"\r\n\r\n") {
+            match stream.read(&mut byte) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => bytes.push(byte[0]),
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn request_header(request: &str, name: &str) -> String {
+        request
+            .lines()
+            .skip(1)
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.trim()
+                    .eq_ignore_ascii_case(name)
+                    .then(|| value.trim().to_owned())
+            })
+            .unwrap_or_default()
+    }
+
+    fn respond_snapshot(stream: &mut std::net::TcpStream, request: &str) {
+        let id = request_header(request, "x-request-id");
+        let body = format!(
+            r#"{{"requestId":"{id}","success":true,"data":{{"coreInstanceId":"core","streamId":"stream","cursor":0,"session":{{"sessionId":"S"}},"tasks":[]}}}}"#
+        );
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(reply.as_bytes()).unwrap();
+        stream.flush().unwrap();
+    }
+
+    #[test]
+    fn follow_session_exits_and_reports_link_off_when_check_is_paused() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            assert!(request.starts_with("GET /v1/sessions/S?projectId=P "), "{request}");
+            respond_snapshot(&mut socket, &request);
+            drop(socket);
+
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            assert!(request.starts_with("GET /v1/events?"), "{request}");
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: keep-alive\r\n\r\n",
+                )
+                .unwrap();
+            socket
+                .write_all(
+                    b"id: 1\ndata: {\"coreInstanceId\":\"core\",\"streamId\":\"stream\",\"projectId\":\"P\",\"sessionId\":\"S\",\"taskId\":\"T\",\"eventId\":1,\"revision\":1,\"type\":\"Updated\"}\n\n",
+                )
+                .unwrap();
+            socket.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+        });
+
+        let client = CoreClient::new(port, "core".into(), "token".into()).unwrap();
+        let cancelled = Cell::new(false);
+        let installs = Cell::new(0);
+        let applied = RefCell::new(Vec::new());
+        let links = RefCell::new(Vec::new());
+        client
+            .follow_session(
+                "P",
+                "S",
+                |_| {
+                    installs.set(installs.get() + 1);
+                    true
+                },
+                |event| {
+                    applied.borrow_mut().push(event.event_id);
+                    cancelled.set(true);
+                    true
+                },
+                || cancelled.get(),
+                |online| {
+                    links.borrow_mut().push(online);
+                    online
+                },
+            )
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(installs.get(), 1);
+        assert_eq!(*applied.borrow(), vec![1]);
+        assert_eq!(*links.borrow(), vec![true, false]);
+        assert!(cancelled.get());
+    }
+
+    #[test]
+    fn follow_session_skips_the_stream_when_already_cancelled() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            assert!(request.starts_with("GET /v1/sessions/S?projectId=P "), "{request}");
+            respond_snapshot(&mut socket, &request);
+            drop(socket);
+            listener.set_nonblocking(true).unwrap();
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(
+                listener.accept().is_err(),
+                "cancelled follow must not open the event stream"
+            );
+        });
+        let client = CoreClient::new(port, "core".into(), "token".into()).unwrap();
+        let installed = Cell::new(false);
+        let links = Cell::new(0);
+        client
+            .follow_session(
+                "P",
+                "S",
+                |_| {
+                    installed.set(true);
+                    true
+                },
+                |_| panic!("cancelled follow must not apply events"),
+                || true,
+                |_| {
+                    links.set(links.get() + 1);
+                    true
+                },
+            )
+            .unwrap();
+        server.join().unwrap();
+        assert!(installed.get());
+        assert_eq!(links.get(), 0);
+    }
 }
