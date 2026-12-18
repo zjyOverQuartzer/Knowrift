@@ -38,6 +38,9 @@ export interface CheckPair {
     allowedActions: string[]
     questionText: string
     reviews?: { answer: string; evaluation: string; prompt: string; conclusion: string }[]
+    itemNumber?: number
+    itemTotal?: number
+    priorTurns?: { id: string; prompt: string; answer: string; ordinal: number; feedback?: { findings?: { detail?: string }[] } }[]
     followUpIndex?: number
     willFollowUp?: boolean
     hint?: { hintId: string; state: 'SHOWN' | 'UNRESOLVED'; text?: string }

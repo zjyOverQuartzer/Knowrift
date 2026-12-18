@@ -460,7 +460,7 @@ onUnmounted(() => {
                 @click="showingSettings = !showingSettings"><Glyph name="settings" />{{ showingSettings ? '返回工作区' : '打开模型设置' }}</button>
       </template>
     </aside>
-    <section class="desk" aria-labelledby="title">
+    <section class="desk" :class="{ 'practice-desk': activeCheck || live }" aria-labelledby="title">
       <header class="desk-header">
         <button v-if="!activeCheck && !live" class="icon-only" :aria-label="sidebar ? '收起侧栏' : '展开侧栏'" :aria-expanded="sidebar" @click="sidebar = !sidebar"><Glyph name="side" /></button>
         <img v-else src="./brand.png" alt="" width="26" height="26" />

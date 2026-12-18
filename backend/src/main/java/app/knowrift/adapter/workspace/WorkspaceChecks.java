@@ -304,11 +304,12 @@ final class WorkspaceChecks implements Checks {
             if ("WAITING".equals(phase) || "ENDED".equals(phase)) return view;
             if (!"PRESENTING".equals(phase) && !"ANSWERING".equals(phase) && !"REVIEWING".equals(phase)) throw stale();
             var question = text(shown, "visibleQuestionId");
-            var prompt = query(db, "SELECT prompt,snapshot_version,ordinal FROM question WHERE sid=? AND qid=?",
+            var prompt = query(db, "SELECT prompt,snapshot_version,ordinal,item_id FROM question WHERE sid=? AND qid=?",
                     r -> Map.of("questionText", r.getString(1), "visibleSnapshotVersion", r.getLong(2),
-                            "followUpIndex", r.getInt(3)), session, question);
+                            "followUpIndex", r.getInt(3), "itemId", r.getString(4)), session, question);
             if (prompt == null) throw stale();
             view.putAll(prompt);
+            addQuestionContext(db, session, row.draft, question, view);
             view.put("visibleQuestionId", question);
             view.put("allowedActions", switch (phase) {
                 case "PRESENTING" -> List.of("DISPLAY", "EXIT");
@@ -346,6 +347,54 @@ final class WorkspaceChecks implements Checks {
             }
             return view;
         });
+    }
+
+    private static void addQuestionContext(Connection db, String session, String draft, String question,
+                                           Map<String,Object> view) throws SQLException {
+        var prior = new java.util.ArrayList<Map<String,Object>>();
+        try (var stmt = prepare(db, """
+                WITH RECURSIVE layers(did) AS (
+                    SELECT ? UNION ALL SELECT p.did FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did
+                    JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id
+                )
+                SELECT i.item_id FROM check_item i JOIN layers l ON l.did=i.did
+                WHERE i.sid=? ORDER BY i.rowid
+                """, draft, session, session); var rows=stmt.executeQuery()) {
+            int index=0, total=0;
+            while (rows.next()) {
+                total++;
+                if (rows.getString(1).equals(view.get("itemId"))) index=total;
+            }
+            if (index>0) { view.put("itemNumber",index); view.put("itemTotal",total); }
+        }
+        if (!Integer.valueOf(0).equals(view.get("followUpIndex"))) {
+            try (var stmt = prepare(db, """
+                    WITH RECURSIVE layers(did) AS (
+                        SELECT ? UNION ALL SELECT p.did FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did
+                        JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id
+                    )
+                    SELECT q.qid,q.prompt,a.confirmed_text,a.aid,q.ordinal
+                    FROM question current JOIN question q ON q.sid=current.sid AND q.item_id=current.item_id
+                    JOIN advancement v ON v.sid=q.sid AND v.qid=q.qid
+                    JOIN layers l ON l.did=v.did
+                    JOIN answer a ON a.sid=v.sid AND a.aid=v.aid
+                    WHERE current.sid=? AND current.qid=? AND q.ordinal<current.ordinal
+                    ORDER BY q.ordinal
+                    """, draft, session, session, question); var rows=stmt.executeQuery()) {
+                while (rows.next()) {
+                    var turn = new LinkedHashMap<String,Object>();
+                    turn.put("id",rows.getString(1));
+                    turn.put("prompt",rows.getString(2));
+                    turn.put("answer",rows.getString(3));
+                    turn.put("ordinal",rows.getInt(5));
+                    var eid=adoptedEvaluation(db,session,draft,rows.getString(4));
+                    if (eid!=null) turn.put("feedback",feedback(db,session,eid,true));
+                    prior.add(turn);
+                }
+            }
+        }
+        view.put("priorTurns",prior);
+        view.remove("itemId");
     }
 
     public List<String> checklist(String project, String session) {

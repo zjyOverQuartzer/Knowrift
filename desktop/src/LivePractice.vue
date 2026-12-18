@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
+import Glyph from './Glyph.vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { paid, practice, type Action } from './bridge/practice'
 import { readModelSettings } from './bridge/model-settings'
 
@@ -37,6 +38,15 @@ const retestAnswer = ref('')
 const saved = ref(false)
 const message = ref('')
 const panel = ref<HTMLElement>()
+const actionBar = computed(() => {
+  const current = view.value
+  if (!current || props.review) return undefined
+  if (current.retestQuestion && !current.retestResult) return { kind:'retest-answer' as const, label:'确认提交复测', disabled:!retestAnswer.value.trim() || current.remaining < 50000 }
+  if (!current.question) return { kind:'question' as const, label:'确认发送原文并出题', disabled:current.remaining < 100000 }
+  if (!current.result) return { kind:'evaluate' as const, label:'确认发送回答并评价', disabled:!answer.value.trim() || current.remaining < 50000 }
+  if (current.follow && !current.correction) return { kind:'correct' as const, label:'确认发送补答并评价', disabled:!answer.value.trim() || current.remaining < 50000 }
+  return undefined
+})
 onMounted(() => void run(props.review ? 'review' : 'preview', props.initialIndex ?? (props.review ? 0 : -1)))
 async function run(action: Action, index = view.value?.index ?? -1) {
   if (busy.value) return
@@ -81,18 +91,25 @@ async function run(action: Action, index = view.value?.index ?? -1) {
   } finally {
     busy.value = false
     await nextTick()
-    panel.value?.scrollIntoView({ block: 'nearest' })
+    if (action === 'preview' || action === 'review') panel.value?.querySelector('.practice-scroll')?.scrollTo({ top: 0 })
   }
 }
 </script>
 
 <template>
-  <section ref="panel" class="live-practice" aria-label="DeepSeek 日常检验">
-    <h3>DeepSeek Flash · {{ review ? '只读回看' : '日常检验' }}</h3>
+  <section ref="panel" class="live-practice practice-page" aria-label="DeepSeek 日常检验">
+    <header class="question-toolbar">
+      <div class="question-heading"><span class="question-logo"><Glyph name="book" /></span>
+        <div><h2>{{ review ? '只读回看' : '日常检验' }}</h2><small>DeepSeek Flash</small></div>
+      </div>
+      <div v-if="view" class="question-progress">
+        <strong>第 {{ view.index+1 }} / {{ view.total }} 题</strong>
+        <progress :max="view.total" :value="view.index + (view.result ? 1 : 0)" aria-label="已完成题数" />
+      </div>
+    </header>
+    <div class="practice-scroll">
     <p v-if="message" class="feedback failed" role="alert">{{ message }}</p>
-    <template v-if="view">
-      <strong>第 {{ view.index+1 }} / {{ view.total }} 题</strong>
-      <progress :max="view.total" :value="view.index + (view.result ? 1 : 0)" aria-label="已完成题数"></progress>
+    <div v-if="view" class="question-card">
       <p v-if="!review" class="notice">本机联调预算共 5 元，扣除预留后剩余 {{ (view.remaining / 1e6).toFixed(2) }} 元。</p>
       <template v-if="review || !view.retestQuestion || view.retestResult">
       <details v-if="view.source" :key="view.index" :open="!view.question || review">
@@ -101,11 +118,10 @@ async function run(action: Action, index = view.value?.index ?? -1) {
       </details>
       <template v-if="!view.question && !review">
         <p>先从本段资料提取全部知识点，再逐点出题。提取和每道题分别预留 0.05 元。题目数量由资料决定，预算不足时保留待续项。</p>
-        <button type="button" :disabled="busy || view.remaining < 100000" @click="run('question')">确认发送原文并出题</button>
       </template>
       <template v-else-if="view.question">
-        <h4>{{ view.question.title }}</h4>
-        <p>{{ view.question.prompt }}</p>
+        <span class="question-tag">{{ view.question.title }}</span>
+        <h3 class="question-stem">{{ view.question.prompt }}</h3>
         <template v-if="view.result">
           <strong>你的回答</strong>
           <pre>{{ view.result.answer }}</pre>
@@ -135,7 +151,7 @@ async function run(action: Action, index = view.value?.index ?? -1) {
             <p class="notice">向 DeepSeek 发送原文、知识点和原题，换一道题检验同一知识点，预留 0.05 元。</p>
             <button :disabled="busy || view.remaining < 50000" @click="run('retest-question')">确认开始复测</button>
           </details>
-          <template v-if="view.follow">
+          <section v-if="view.follow" class="prior-turns practice-detail" aria-label="本题追问">
             <h4>针对性追问</h4>
             <p>{{ view.follow.prompt }}</p>
             <template v-if="view.correction">
@@ -148,9 +164,8 @@ async function run(action: Action, index = view.value?.index ?? -1) {
             <template v-else>
               <label>你的补答<textarea v-model="answer" aria-label="纠错补答" rows="3" maxlength="300" :disabled="busy"></textarea></label>
               <p class="notice">将本段原文、知识点、追问和补答发至 api.deepseek.com，预留 0.05 元。首答记录不变。</p>
-              <button :disabled="busy || !answer.trim() || view.remaining < 50000" @click="run('correct')">确认发送补答并评价</button>
             </template>
-          </template>
+          </section>
           <template v-else-if="!review && !view.summary && view.result.status !== 'SUPPORTED' && view.pending < 0">
             <p class="notice">可将本段原文、原题、首答及判定发送至 api.deepseek.com，生成一次追问，预留 0.05 元。</p>
             <button :disabled="busy || view.remaining < 50000" @click="run('follow')">确认发送并追问</button>
@@ -182,10 +197,9 @@ async function run(action: Action, index = view.value?.index ?? -1) {
         <p v-else-if="review">本题尚未提交。</p>
         <template v-else>
           <label>你的回答
-            <textarea v-model="answer" rows="3" maxlength="300" :disabled="busy" aria-label="练习回答"></textarea>
+            <textarea v-model="answer" rows="6" maxlength="300" :disabled="busy" aria-label="练习回答" placeholder="在这里输入你的回答…"></textarea>
           </label>
           <p class="notice">{{ answer.length }}/300 · 将原文、知识点、问题和回答发送至 api.deepseek.com 评价，预留 0.05 元。也可保存草稿后退出。</p>
-          <button type="button" :disabled="busy || !answer.trim() || view.remaining < 50000" @click="run('evaluate')">确认发送回答并评价</button>
         </template>
       </template>
       </template>
@@ -201,29 +215,33 @@ async function run(action: Action, index = view.value?.index ?? -1) {
         <template v-else>
           <label>复测回答<textarea v-model="retestAnswer" aria-label="复测回答" rows="3" maxlength="300" :disabled="busy"></textarea></label>
           <p class="notice">向 DeepSeek 发送原文、知识点、复测题与回答，预留 0.05 元。</p>
-          <button :disabled="busy || !retestAnswer.trim() || view.remaining < 50000" @click="run('retest-answer')">确认提交复测</button>
         </template>
       </section>
-    </template>
-    <p v-if="busy" role="status">正在处理，请稍候…</p>
-    <div class="project-actions">
+    </div>
+    <p v-if="!view && busy" role="status">正在读取本题…</p>
+    </div>
+    <div class="practice-actions">
+      <p v-if="busy" role="status">正在处理，请稍候…</p>
+      <p v-else>{{ review ? '历史记录 · 只读' : '仅在确认发送后调用模型' }}</p>
+      <div class="project-actions">
       <template v-if="review && view">
         <button class="secondary" :disabled="busy || !view.index" @click="run('review',view.index-1)">上一题</button>
         <button class="secondary" :disabled="busy || !view.hasNext" @click="run('review',view.index+1)">下一题</button>
       </template>
       <button v-if="!review && view?.question" class="secondary" :disabled="busy" @click="run('draft')">保存并退出</button>
       <button v-else class="secondary" :disabled="busy || (view?.summary && markdown !== view.summary.markdown)" @click="emit('exit')">{{ !review && view?.result && view.index+1 < view.total ? '保存并退出' : '返回历史记录' }}</button>
+      <button v-if="actionBar" type="button" :disabled="busy || actionBar.disabled" @click="run(actionBar.kind)">{{ actionBar.label }}</button>
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.live-practice { margin-top: 8px; padding: clamp(18px, 4vw, 32px); border: 1px solid #d5dfeb; border-radius: 16px; background: #fff; box-shadow: 0 12px 30px #183a7210; overflow-wrap: anywhere; line-height: 1.65; }
+.live-practice { overflow-wrap: anywhere; line-height: 1.65; }
 .evaluation-review, .retest-panel { margin: 14px 0; padding: 14px 16px; border: 1px solid #cadbea; border-radius: 10px; background: #f5f9fd; }
 .live-practice details { margin: 8px 0 14px; }
 h3, h4 { margin: 6px 0; color: #183a72; }
 summary { cursor: pointer; color: var(--blue); }
-progress { width: 35%; height: 10px; margin-left: 12px; accent-color: var(--blue); }
 .project-actions { margin-top: 14px; }
 pre { white-space: pre-wrap; font: inherit; background: white; padding: 12px; border-radius: 8px; }
 textarea { display: block; width: 100%; margin: 6px 0; resize: vertical; font: inherit; padding: 10px; border: 1px solid #bdc9e1; border-radius: 8px; }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Glyph from "./Glyph.vue"
 import { assistanceLabel, checkHint, findingLabel } from './bridge/checks'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { reviewCheck, answerReceipt, pendingAnswer, progressCheck, readRetryReceipt, retryEvaluation, submitAnswer, type ReceiptState } from './bridge/checks'
@@ -10,6 +11,10 @@ const emit = defineEmits<{ exit: []; insights: [] }>()
 const pair = ref<CheckPair>()
 const items = ref<string[]>([])
 const editor = ref<HTMLTextAreaElement>()
+const scrollBody = ref<HTMLElement>()
+watch(() => pair.value?.visible.visibleQuestionId, () => {
+  if (scrollBody.value) scrollBody.value.scrollTop = 0
+}, { flush: 'post' })
 const text = ref('')
 const elapsed = ref(0)
 const connected = ref(false)
@@ -24,6 +29,10 @@ const evaluationMessage = ref('')
 const retryKey = ref('')
 const progressKey = ref('')
 const showExitChoices = ref(false)
+const exitChoices = ref<HTMLElement>()
+watch(showExitChoices, (open) => {
+  if (open) exitChoices.value?.focus()
+}, { flush: 'post' })
 const lifecycleBusy = ref(false)
 const lifecycleMessage = ref('')
 const hintBusy = ref(false)
@@ -517,18 +526,81 @@ onUnmounted(() => {
 
 <template>
   <article class="daily-check">
-    <header class="project-actions">
-      <h2>日常检验</h2>
+    <header class="question-toolbar">
+      <div class="question-heading"><span class="question-logo"><Glyph name="book" /></span>
+        <div><h2>日常检验</h2><small>离线练习</small></div>
+      </div>
+      <div v-if="pair?.visible.itemTotal" class="question-progress">
+        <strong>第 {{ pair.visible.itemNumber }} / {{ pair.visible.itemTotal }} 题</strong>
+        <progress :max="pair.visible.itemTotal" :value="checkFinished ? pair.visible.itemTotal : Math.max(0,(pair.visible.itemNumber ?? 1)-1)" aria-label="已完成主问题数" />
+      </div>
       <button type="button" class="secondary" :disabled="hintBusy || !['NONE', 'ACCEPTED', 'OTHER_ANSWER'].includes(lock)" @click="exit">返回项目</button>
     </header>
-    <div class="check-grid" v-if="pair">
-      <section aria-label="两点检验清单">
-        <h3>检验清单</h3>
-        <ol><li v-for="item in items" :key="item">{{ item }}</li></ol>
-        <p>共两项主问，每项最多追问 2 次；回答“不会”可直接转到下一项。</p>
-        <p>本地演示使用固定示例，请使用演示指南中的示例回答；系统不会自由理解任意答文。</p>
+    <div ref="scrollBody" class="practice-scroll">
+    <div v-if="pair" class="practice-stack">
+      <section class="question-card" aria-label="当前题">
+        <template v-if="checkFinished">
+          <h3 role="status">两题检验已完成</h3>
+          <p>点击「返回项目」，选择「保存并退出」，即可在历史中回看两题并编辑总结。</p>
+        </template>
+        <template v-else-if="pair.snapshot.session.presentation.phase === 'WAITING'">
+          <h3 role="status">等待资料就绪</h3>
+          <p class="check-time">所需资料尚未就绪，暂不展示题目，也不开始作答计时。就绪后会自动进入本题。</p>
+        </template>
+        <template v-else>
+        <div class="question-meta">
+          <span class="question-tag">{{ pair.visible.followUpIndex ? `追问 ${pair.visible.followUpIndex} / 2` : '主问题' }}</span>
+          <span v-if="!['NONE', 'CHECKING'].includes(lock)" class="check-time">本题用时 {{ (elapsed / 1000).toFixed(1) }} 秒</span>
+          <span v-else-if="connected" class="check-time">作答计时 {{ (elapsed / 1000).toFixed(1) }} 秒</span>
+          <span v-else class="check-time">计时暂停 · {{ (elapsed / 1000).toFixed(1) }} 秒</span>
+        </div>
+        <details v-if="pair.visible.priorTurns?.length" :key="pair.visible.visibleQuestionId" class="practice-detail prior-turns" open>
+          <summary>本题前面的问答</summary>
+          <article v-for="turn in pair.visible.priorTurns" :key="turn.id" class="prior-turn">
+            <small>{{ turn.ordinal ? `追问 ${turn.ordinal}` : '首问' }}</small>
+            <strong>{{ turn.prompt }}</strong>
+            <p class="answer-quote">{{ turn.answer }}</p>
+            <p v-for="(finding,i) in turn.feedback?.findings" :key="i" class="notice">{{ finding.detail }}</p>
+          </article>
+        </details>
+        <h3 class="question-stem">{{ pair.visible.questionText }}</h3>
+        <template v-if="lock === 'NONE' && pair.snapshot.session.presentation.phase === 'ANSWERING' && pair.visible.input?.kind === 'TEXT'">
+          <button v-if="pair.visible.hint?.state !== 'SHOWN'" class="secondary" type="button" :disabled="hintBusy || !connected || !ready" @click="showHint"><Glyph name="bulb" />{{ hintBusy ? '正在核对提示…' : '查看提示' }}</button>
+          <p v-if="!hintBusy && pair.visible.hint?.state === 'UNRESOLVED'" role="status">展示状态待核对，请重新查看提示。本题暂不计独立作答。</p>
+          <p v-else-if="!hintBusy && pair.visible.hint?.state === 'SHOWN'" role="status">已查看提示，本题计为辅助作答。</p>
+          <p v-else-if="!hintBusy" class="check-time">查看后本题计为辅助作答。</p>
+        </template>
+        <p v-if="hintText" ref="hintElement" class="feedback">{{ hintText }}</p>
+        <label class="practice-label" v-if="pair.visible.input" for="daily-answer">{{ lock === 'ACCEPTED' ? '已提交的回答（只读）' : '文字作答' }}</label>
+        <textarea v-if="pair.visible.input" id="daily-answer" :key="pair.snapshot.session.presentation.presentationId" ref="editor"
+                  rows="6" placeholder="在这里输入你的回答…" maxlength="4000" v-model="text" :readonly="lock !== 'NONE' || pair.visible.input?.kind !== 'TEXT'" :disabled="!connected && lock === 'NONE'"
+                  @compositionstart="composition = true" @compositionend="endComposition" @keydown="onKey" />
+        <section v-if="lock === 'ACCEPTED'" class="question-feedback" aria-label="本题评价">
+          <p role="status">回答已接收 · {{ evaluationMessage || accepted || '正在核对评价状态' }}</p>
+          <p v-if="pair.visible.feedback?.summary" class="notice">{{ pair.visible.feedback.summary }}</p>
+          <ul v-if="pair.visible.feedback?.findings?.length" class="feedback-list">
+            <li v-for="(finding, index) in pair.visible.feedback.findings" :key="index">
+              <span class="finding-status" :data-state="finding.status">{{ findingLabel(finding.status) }}</span> <span v-if="finding.assistance" class="finding-status">{{ assistanceLabel(finding.assistance) }}</span> {{ finding.detail }}
+            </li>
+          </ul>
+        </section>
+        <p v-else-if="lock === 'OTHER_ANSWER'" role="status">本稿未接收。同题已有另一份回答 · {{ accepted }}。返回项目将结束本次提交。</p>
+        <p v-else-if="lock === 'CONTINUE'" role="status">核心已重启，原回答未接收。
+          <button type="button" @click="reconcile('CONTINUE')">继续原提交</button>
+        </p>
+        <p v-else-if="lock === 'EXPIRED_BOOT'" role="status">无法核实原开机周期，不能沿用原时限。
+          <button type="button" @click="reconcile('DISCARD_EXPIRED')">撤销旧意图并核对稿件</button>
+        </p>
+        <p v-else-if="lock === 'CONFLICT'" role="status">当前题或稿件已变化，原提交保持锁定。</p>
+        <p v-else-if="lock !== 'NONE'" role="status">{{ lock === 'SUBMITTING' ? '正在提交，原稿已锁定' : '正在核对接收结果，原稿已锁定' }}</p>
+        </template>
       </section>
-      <details v-if="pair.visible.reviews?.length && (checkFinished || lock === 'ACCEPTED')">
+      <details class="practice-detail">
+        <summary><Glyph name="list" />检验清单与说明</summary>
+        <ol><li v-for="item in items" :key="item">{{ item }}</li></ol>
+        <p class="notice">共两项主问，每项最多追问两次。回答「不会」可直接转到下一项。离线演示使用固定示例和判定规则。</p>
+      </details>
+      <details class="practice-detail" v-if="pair.visible.reviews?.length && (checkFinished || lock === 'ACCEPTED')">
         <summary>复核已评价的回答</summary>
         <form class="project-actions" @submit.prevent="reviewLocal">
           <label>选择回答<select v-model="reviewAnswer" required @change="reviewNotice = ''">
@@ -539,68 +611,10 @@ onUnmounted(() => {
         </form>
         <p class="notice" role="status">{{ reviewNotice || '本地演示会按原资料与评分要点复算，理由随复核记录保存。' }}</p>
       </details>
-      <section aria-label="当前题">
-        <template v-if="checkFinished">
-          <h3 role="status">两题检验已完成</h3>
-          <p>点击「返回项目」，选择「保存并退出」，即可在历史中回看两题并编辑总结。</p>
-        </template>
-        <template v-else-if="pair.snapshot.session.presentation.phase === 'WAITING'">
-          <h3 role="status">等待资料就绪</h3>
-          <p class="check-time">所需资料尚未就绪，暂不展示题目，也不开始作答计时。就绪后会自动进入本题。</p>
-        </template>
-        <template v-else>
-        <p v-if="!['NONE', 'CHECKING'].includes(lock)" class="check-time">本题用时 {{ (elapsed / 1000).toFixed(1) }} 秒</p>
-        <p v-else-if="connected" class="check-time">作答计时 {{ (elapsed / 1000).toFixed(1) }} 秒</p>
-        <p v-else class="check-time">计时暂停 · {{ (elapsed / 1000).toFixed(1) }} 秒</p>
-        <p v-if="pair.visible.followUpIndex">追问 {{ pair.visible.followUpIndex }} / 2</p>
-        <h3>{{ pair.visible.questionText }}</h3>
-        <template v-if="lock === 'NONE' && pair.snapshot.session.presentation.phase === 'ANSWERING' && pair.visible.input?.kind === 'TEXT'">
-          <button v-if="pair.visible.hint?.state !== 'SHOWN'" class="secondary" type="button" :disabled="hintBusy || !connected || !ready" @click="showHint">{{ hintBusy ? '正在核对提示…' : '查看提示' }}</button>
-          <p v-if="!hintBusy && pair.visible.hint?.state === 'UNRESOLVED'" role="status">展示状态待核对，请重新查看提示。本题暂不计独立作答。</p>
-          <p v-else-if="!hintBusy && pair.visible.hint?.state === 'SHOWN'" role="status">已查看提示，本题计为辅助作答。</p>
-          <p v-else-if="!hintBusy" class="check-time">查看后本题计为辅助作答。</p>
-        </template>
-        <p v-if="hintText" ref="hintElement" class="feedback">{{ hintText }}</p>
-        <label v-if="pair.visible.input" for="daily-answer">{{ lock === 'ACCEPTED' ? '已提交的回答（只读）' : '文字作答' }}</label>
-        <textarea v-if="pair.visible.input" id="daily-answer" :key="pair.snapshot.session.presentation.presentationId" ref="editor"
-                  rows="6" maxlength="4000" v-model="text" :readonly="lock !== 'NONE' || pair.visible.input?.kind !== 'TEXT'" :disabled="!connected && lock === 'NONE'"
-                  @compositionstart="composition = true" @compositionend="endComposition" @keydown="onKey" />
-        <template v-if="lock === 'NONE' && !checkFinished">
-          <button type="button" :disabled="!canSubmit" @click="confirmAnswer">确认提交</button>
-          <p role="status">{{ saving || text !== saved ? '正在保存文字' : connected ? '文字已保存，可用 Ctrl+Enter 提交' : '待重连后继续' }}</p>
-        </template>
-        <template v-else-if="lock === 'ACCEPTED'">
-          <p role="status">回答已接收 · {{ evaluationMessage || accepted || '正在核对评价状态' }}</p>
-          <p v-if="pair.visible.feedback?.summary" class="feedback">{{ pair.visible.feedback.summary }}</p>
-          <ul v-if="pair.visible.feedback?.findings?.length" class="feedback-list">
-            <li v-for="(finding, index) in pair.visible.feedback.findings" :key="index">
-              <span class="finding-status">{{ findingLabel(finding.status) }}</span> <span v-if="finding.assistance" class="finding-status">{{ assistanceLabel(finding.assistance) }}</span> {{ finding.detail }}
-            </li>
-          </ul>
-          <button v-if="pair.visible.currentAttempt?.retryable || pair.snapshot.session.currentAttempt?.retryable"
-                  type="button" aria-label="retry-evaluation" :disabled="retryBusy || progressBusy" @click="retryEvaluationNow">
-            {{ retryBusy ? '正在重试评价…' : retryReceiptPending ? '核对重试回执' : '重试评价' }}
-          </button>
-          <button v-if="pair.visible.allowedActions.includes('PROGRESS') || pair.snapshot.session.progressionPending"
-                  type="button" aria-label="next-question" :disabled="progressBusy || retryBusy || retryReceiptPending" @click="nextQuestion">
-            {{ progressBusy ? '正在推进…' : pair.visible.willFollowUp ? '继续追问' : '下一题' }}
-          </button>
-        </template>
-        <p v-else-if="lock === 'OTHER_ANSWER'" role="status">本稿未接收。同题已有另一份回答 · {{ accepted }}。返回项目将结束本次提交。</p>
-        <p v-else-if="lock === 'CONTINUE'" role="status">核心已重启，原回答未接收。
-          <button type="button" @click="reconcile('CONTINUE')">继续原提交</button>
-        </p>
-        <p v-else-if="lock === 'EXPIRED_BOOT'" role="status">无法核实原开机周期，不能沿用原时限。
-          <button type="button" @click="reconcile('DISCARD_EXPIRED')">撤销旧意图并核对稿件</button>
-        </p>
-        <p v-else-if="lock === 'CONFLICT'" role="status">当前题或稿件已变化，原提交保持锁定。</p>
-        <p v-else role="status">{{ lock === 'SUBMITTING' ? '正在提交，原稿已锁定' : '正在核对接收结果，原稿已锁定' }}</p>
-        </template>
-      </section>
     </div>
     <p v-else role="status">正在加载当前题…</p>
     <p v-if="failure && !checkFinished && ['NONE', 'ACCEPTED'].includes(lock)" class="notice" role="status">{{ failure }}</p>
-    <section v-if="showExitChoices" class="feedback" aria-label="结束检验">
+    <section v-if="showExitChoices" ref="exitChoices" tabindex="-1" class="practice-detail exit-choices" aria-label="结束检验">
       <p>选择如何处理当前检验与未保存进度。</p>
       <button type="button" :disabled="hintBusy || lifecycleBusy || !pair || !['NONE', 'ACCEPTED', 'OTHER_ANSWER'].includes(lock)"
               @click="leaveCheck('SAVE')">{{ lifecycleBusy ? '正在保存…' : '保存并退出' }}</button>
@@ -609,6 +623,22 @@ onUnmounted(() => {
       <button type="button" class="secondary" :disabled="lifecycleBusy" @click="showExitChoices = false">继续检验</button>
       <p v-if="lifecycleMessage" role="status">{{ lifecycleMessage }}</p>
     </section>
+    </div>
+    <div v-if="pair && !checkFinished && pair.snapshot.session.presentation.phase !== 'WAITING' && !showExitChoices && ['NONE','ACCEPTED'].includes(lock)" class="practice-actions">
+      <p v-if="lock === 'NONE'" role="status">{{ saving || text !== saved ? '正在保存文字' : connected ? '文字已保存，可用 Ctrl+Enter 提交' : '待重连后继续' }}</p>
+      <p v-else>{{ pair.visible.willFollowUp ? '同一题内继续补答' : '已记录本次回答' }}</p>
+      <div class="project-actions">
+        <button v-if="lock === 'NONE'" type="button" :disabled="!canSubmit" @click="confirmAnswer">确认提交</button>
+        <button v-if="lock === 'ACCEPTED' && (pair.visible.currentAttempt?.retryable || pair.snapshot.session.currentAttempt?.retryable)"
+                type="button" aria-label="retry-evaluation" :disabled="retryBusy || progressBusy" @click="retryEvaluationNow">
+          {{ retryBusy ? '正在重试评价…' : retryReceiptPending ? '核对重试回执' : '重试评价' }}
+        </button>
+        <button v-if="lock === 'ACCEPTED' && (pair.visible.allowedActions.includes('PROGRESS') || pair.snapshot.session.progressionPending)"
+                type="button" aria-label="next-question" :disabled="progressBusy || retryBusy || retryReceiptPending" @click="nextQuestion">
+          {{ progressBusy ? '正在推进…' : pair.visible.willFollowUp ? '继续追问' : '下一题' }}
+        </button>
+      </div>
+    </div>
   </article>
 </template>
 
