@@ -19,14 +19,20 @@ SAMPLE = "# 知隙检验夹具\n\n进程拥有独立的地址空间。\n\n同一
 
 def capture(path):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        row = db.execute("SELECT cv,cp,elapsed_ms,position_json FROM draft ORDER BY rowid DESC LIMIT 1").fetchone()
+        row = db.execute("SELECT cv,cp,elapsed_ms,position_json,state,did FROM draft ORDER BY rowid DESC LIMIT 1").fetchone()
         if not row:
             return {}
         position = json.loads(row[3])
-        return dict(cv=row[0], cp=row[1], elapsed=row[2], phase=position["presentation"]["phase"],
-                    question=position["questionId"], text=position["input"].get("text"),
+        presentation = position.get("presentation", {})
+        return dict(cv=row[0], cp=row[1], elapsed=row[2], phase=presentation.get("phase"),
+                    question=position.get("questionId", ""), text=position.get("input", {}).get("text"),
                     shown=db.execute("SELECT count(*) FROM presentation_receipt").fetchone()[0],
-                    answers=db.execute("SELECT count(*) FROM answer").fetchone()[0])
+                    answers=db.execute("SELECT count(*) FROM answer").fetchone()[0],
+                    draft=row[4], questions=db.execute("SELECT count(*) FROM question").fetchone()[0],
+                    active_outbox=db.execute(
+                        "SELECT count(*) FROM outbox WHERE state IN ('PENDING','CLAIMED','RUNNING')").fetchone()[0],
+                    open_attempts=db.execute(
+                        "SELECT count(*) FROM attempt WHERE state IN ('QUEUED','RUNNING')").fetchone()[0])
 
 
 def exercise(build, root):

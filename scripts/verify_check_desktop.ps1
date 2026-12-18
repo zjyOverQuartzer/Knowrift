@@ -42,7 +42,29 @@ if ($VerifyHybrid) {
         $result.searchError = $_.ToString()
     }
 }
+[IO.File]::WriteAllText((Join-Path $workspace 'check-wait-material'), 'wait')
 Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '开始日常检验' } 'start check')
+$null = Wait-KnowriftUi { Find-KnowriftText '等待资料就绪' } 'waiting for material'
+$waiting = Read-KnowriftCheck
+if ($waiting.phase -ne 'WAITING' -or $waiting.elapsed -ne 0 -or $waiting.shown -ne 0 -or
+    $waiting.questions -ne 0 -or $waiting.text) {
+    throw 'Waiting check must not expose a stem, editor or clock'
+}
+if (Find-KnowriftAnswer) { throw 'Waiting check must not expose an answer editor' }
+Save-KnowriftScreen '00-waiting.png'
+Start-Sleep -Milliseconds 1300
+$waitingAgain = Read-KnowriftCheck
+if ($waitingAgain.phase -ne 'WAITING' -or $waitingAgain.elapsed -ne 0 -or $waitingAgain.shown -ne 0 -or
+    $waitingAgain.questions -ne 0) { throw 'Waiting check started early' }
+Remove-Item -LiteralPath (Join-Path $workspace 'check-wait-material') -ErrorAction Stop
+$ready = Wait-KnowriftUi {
+    $live = Read-KnowriftCheck
+    if ($live.phase -ne 'WAITING' -and $live.questions -eq 2 -and $live.shown -eq 1 -and $live.elapsed -gt 0) { $live }
+} 'material ready and clock resumed' 15
+$result.waiting = [ordered]@{
+    phase = $waiting.phase; elapsedMs = $waiting.elapsed; questions = $waiting.questions; shown = $waiting.shown
+    readyPhase = $ready.phase; readyQuestions = $ready.questions; readyShown = $ready.shown; readyElapsedMs = $ready.elapsed
+}
 $field = Wait-KnowriftUi { Find-KnowriftAnswer } 'visible question and editor'
 $null = Wait-KnowriftUi { Find-KnowriftText '线程共享边界' } 'two-item checklist'
 $null = Wait-KnowriftUi { Find-KnowriftText '不同进程如何隔离各自的地址空间' } 'first question'
@@ -129,11 +151,42 @@ $saveExit = $null
 try { $saveExit = Wait-KnowriftUi { Find-KnowriftButton '保存并退出' } 'end-check confirmation' 4 } catch {}
 if ($saveExit) { Invoke-KnowriftButton $saveExit }
 $null = Wait-KnowriftUi { Find-KnowriftButton '开始日常检验' } 'returned project'
-$result.exited = Read-KnowriftCheck
+$exitDeadline = [datetime]::UtcNow.AddSeconds(10)
+do {
+    $exited = Read-KnowriftCheck
+    if ($exited.active_outbox -eq 0 -and $exited.open_attempts -eq 0) { break }
+    Start-Sleep -Milliseconds 150
+} while ([datetime]::UtcNow -lt $exitDeadline)
+if ($exited.active_outbox -ne 0 -or $exited.open_attempts -ne 0) {
+    throw 'Background work still active after leaving the check'
+}
+if ($exited.draft -ne 'SAVED') { throw 'Leaving the check did not close the draft cleanly' }
+$result.exited = $exited
 Start-Sleep -Milliseconds 1600
 if ((Read-KnowriftCheck).cp -ne $result.exited.cp) { throw 'Clock advanced after leaving the check' }
+$liveCore = @(Get-CimInstance Win32_Process -Filter "Name='java.exe' AND ParentProcessId=$($script:app.Id)" |
+    Where-Object { $_.CommandLine.Contains('knowrift-core.jar') -and $_.CommandLine.Contains('--desktop-core') })
+if ($liveCore.Count -ne 1) { throw 'Cannot identify the Java core before exit' }
+$result.corePidBeforeExit = $liveCore[0].ProcessId
 Stop-KnowriftDesktop
+$gone = $false
+for ($i = 0; $i -lt 80; $i++) {
+    if (!(Get-Process -Id $result.corePidBeforeExit -ErrorAction SilentlyContinue)) { $gone = $true; break }
+    Start-Sleep -Milliseconds 100
+}
+if (!$gone) { throw 'Java core remained after the desktop exited' }
+try {
+    $lockFile = [IO.File]::Open((Join-Path $workspace 'workspace.lock'), [IO.FileMode]::OpenOrCreate,
+        [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    $lockFile.Dispose()
+} catch { throw 'Workspace lock was not released after exit' }
+$result.resources = [ordered]@{
+    pid = $result.corePidBeforeExit; exited = $true; lockReleased = $true
+    activeOutbox = $exited.active_outbox; openAttempts = $exited.open_attempts; draft = $exited.draft
+}
 $result.state = 'PASS'
+$result.steps += 'Waiting check held stem and clock until material ready, then resumed without a click'
+$result.steps += 'Leaving check cancelled work; exit released Java core and workspace lock'
 $result.steps += 'UIA native picker, typed text, Ctrl+R, core stop/retry, one receipt and no offline time'
 $result.artifacts = @(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $build 'knowrift.exe'),(Join-Path $build 'knowrift-core.jar'))
 Write-Output "PASS M1-01.2 real EXE evidence $root"
