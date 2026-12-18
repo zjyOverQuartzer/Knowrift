@@ -537,7 +537,7 @@ class LivePracticeTest {
             assertTrue(metrics.contains("独立覆盖率 1/2"),metrics);
             assertTrue(metrics.contains("清单进度 1/2"),metrics);
             assertEquals("SAVED",WorkspaceMaterials.first(c,"SELECT state FROM draft WHERE sid='"+sid+"' ORDER BY rowid DESC LIMIT 1"));
-            assertEquals(1,WorkspaceDatabase.integer(c,"SELECT count(*) FROM savepoint_record WHERE finished=1"));
+            assertEquals(1,WorkspaceDatabase.integer(c,"SELECT count(*) FROM savepoint_record WHERE finished=0"));
         }
     }
 

@@ -1276,6 +1276,16 @@ final class LivePractice {
         return reference;
     }
 
+    private static void saveReceiptLatest(Connection c,String operation,String project,String key,String hash,Object response) throws SQLException {
+        try(var sql=c.prepareStatement("""
+                INSERT INTO material_command_receipt(operation,project_key,operation_key,request_hash,response_json) VALUES(?,?,?,?,?)
+                ON CONFLICT(operation,project_key,operation_key) DO UPDATE SET request_hash=excluded.request_hash,response_json=excluded.response_json
+                """)) {
+            sql.setString(1,operation);sql.setString(2,project);sql.setString(3,key);
+            sql.setString(4,hash);sql.setString(5,JSON.writeValueAsString(response));sql.executeUpdate();
+        }
+    }
+
     private void saveCanonicalSummary(Connection c,String project,String scope,String markdown,long now) throws SQLException {
         var session=stored(c,project,scope,"session");
         if(session==null) return;
@@ -1287,7 +1297,7 @@ final class LivePractice {
             try {
                 String ref=publishSummary(sid,save,version,markdown);
                 update(c,"UPDATE summary_task SET state='SUCCEEDED',file_ref=? WHERE sid=? AND save_id=?",ref,sid,save);
-                WorkspaceChecks.saveReceipt(c,"practice.canonicalSummary",project,scope,
+                saveReceiptLatest(c,"practice.canonicalSummary",project,scope,
                         ImportFiles.sha((sid+"/"+save+"/"+version).getBytes(StandardCharsets.UTF_8)),
                         Map.of("sessionId",sid,"savepointId",save,"fileRef",ref,"version",version));
             } catch(IOException error) { throw new IllegalStateException("SUMMARY_WRITE_FAILED",error); }
@@ -1301,7 +1311,8 @@ final class LivePractice {
         long cv=((Number)scalar(c,"SELECT cv FROM draft WHERE sid=? AND did=?",sid,did)).longValue();
         long cp=((Number)scalar(c,"SELECT cp FROM draft WHERE sid=? AND did=?",sid,did)).longValue();
         String save=UUID.randomUUID().toString();
-        update(c,"INSERT INTO savepoint_record VALUES(?,?,?,?,1)",sid,save,did,now);
+        // A generated summary can still be followed by a review or a retest, which opens a new draft from this savepoint.
+        update(c,"INSERT INTO savepoint_record VALUES(?,?,?,?,0)",sid,save,did,now);
         if(update(c,"UPDATE draft SET state='SAVED',cp=cp+1,position_json=? WHERE sid=? AND did=? AND state='ACTIVE' AND cv=? AND cp=?",
                 position.toString(),sid,did,cv,cp)!=1) throw new IllegalStateException("CANONICAL_STALE");
         update(c,"UPDATE session SET head_save_id=? WHERE sid=?",save,sid);

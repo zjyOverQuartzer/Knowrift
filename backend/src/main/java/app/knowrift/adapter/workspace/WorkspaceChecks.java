@@ -57,39 +57,53 @@ final class WorkspaceChecks implements Checks {
             String hash = digest(scopeRef);
             var saved = receipt(db, "check.start", project, key, hash);
             if (saved != null) return new Result(200, saved);
-            var source = source(db, project, scopeRef);
+            validateScope(db, project, scopeRef);
             var sid = id();
             var did = id();
+            if (materialWaiting(db, project, scopeRef)) {
+                // No stem, no checklist and no clock until the required material is ready.
+                var waiting = JSON.createObjectNode();
+                waiting.put("scopeRef", scopeRef);
+                waiting.putObject("presentation").put("presentationId", id())
+                        .put("phase", "WAITING").put("elapsedMs", 0).put("canContinue", false);
+                execute(db, "INSERT INTO session(sid,project_id,mode,topic) VALUES(?,?,'DAILY',?)", sid, project, "地址空间");
+                execute(db, "INSERT INTO draft VALUES(?,?,NULL,'ACTIVE',0,0,0,?)", sid, did, waiting.toString());
+                var waitingResult = snapshot(new Row(sid, did, 0, 0, 0, null, waiting));
+                saveReceipt(db, "check.start", project, key, hash, waitingResult);
+                return new Result(201, waitingResult);
+            }
+            var source = source(db, project, scopeRef);
             var qid = id();
             var position = JSON.createObjectNode();
+            position.put("scopeRef", scopeRef);
             position.put("questionId", qid);
             position.putObject("presentation").put("presentationId", id()).put("visibleQuestionId", qid)
                     .put("phase", "PRESENTING").put("channel", "TEXT").put("elapsedMs", 0).put("canContinue", false);
             position.putObject("input").put("kind", "TEXT").put("inputVersion", 0).put("segmentId", id()).put("text", "");
             execute(db, "INSERT INTO session(sid,project_id,mode,topic) VALUES(?,?,'DAILY',?)", sid, project, "地址空间");
             execute(db, "INSERT INTO draft VALUES(?,?,NULL,'ACTIVE',0,0,0,?)", sid, did, position.toString());
-            var items = localCheck.prepare(source.markdown);
-            for (int i = 0; i < items.size(); i++) {
-                var candidate = items.get(i);
-                var item = id();
-                var question = i == 0 ? qid : id();
-                execute(db, "INSERT INTO check_item VALUES(?,?,?,?,NULL)", sid, item, did, candidate.title());
-                execute(db, "INSERT INTO rubric VALUES(?,?,?,?)", sid, item, id(), candidate.requirement());
-                execute(db, "INSERT INTO question VALUES(?,?,?,?,0,1,?,'LOCAL','VERIFIED')", sid, question, item, did, candidate.prompt());
-                execute(db, "INSERT INTO question_source(sid,qid,source_id,revision_id,fragment_id) VALUES(?,?,?,?,?)",
-                        sid, question, id(), source.revision, source.fragment);
-            }
+            prepareQuestions(db, sid, did, qid, source);
             var result = snapshot(new Row(sid, did, 0, 0, 0, null, position));
             saveReceipt(db, "check.start", project, key, hash, result);
             return new Result(201, result);
         });
     }
 
-    private Source source(Connection db, String project, String scopeRef) throws SQLException {
-        return sources(db, project, scopeRef, false).get(0);
+    private void prepareQuestions(Connection db, String sid, String did, String qid, Source source) throws SQLException {
+        var items = localCheck.prepare(source.markdown);
+        for (int i = 0; i < items.size(); i++) {
+            var candidate = items.get(i);
+            var item = id();
+            var question = i == 0 ? qid : id();
+            execute(db, "INSERT INTO check_item VALUES(?,?,?,?,NULL)", sid, item, did, candidate.title());
+            execute(db, "INSERT INTO rubric VALUES(?,?,?,?)", sid, item, id(), candidate.requirement());
+            execute(db, "INSERT INTO question VALUES(?,?,?,?,0,1,?,'LOCAL','VERIFIED')", sid, question, item, did, candidate.prompt());
+            execute(db, "INSERT INTO question_source(sid,qid,source_id,revision_id,fragment_id) VALUES(?,?,?,?,?)",
+                    sid, question, id(), source.revision, source.fragment);
+        }
     }
 
-    List<Source> sources(Connection db, String project, String scopeRef, boolean live) throws SQLException {
+    private static void validateScope(Connection db, String project, String scopeRef) throws SQLException {
         var requested = query(db, "SELECT project_id FROM material_project_scope WHERE scope_ref=?", r -> r.getString(1), scopeRef);
         if (requested == null) throw stale();
         if (!project.equals(requested)) throw reject(403, "SCOPE_FORBIDDEN", "STOP");
@@ -97,6 +111,78 @@ final class WorkspaceChecks implements Checks {
                 SELECT 1 FROM material_project_scope s JOIN material_project_scope_current c USING(project_id,scope_version)
                 WHERE s.project_id=? AND s.scope_ref=?
                 """, r -> r.getInt(1), project, scopeRef) == null) throw stale();
+    }
+
+    private boolean materialWaiting(Connection db, String project, String scopeRef) throws SQLException {
+        if (fixture && java.nio.file.Files.exists(workspace.resolve("check-wait-material"), LinkOption.NOFOLLOW_LINKS)) return true;
+        var version = query(db, "SELECT scope_version FROM material_project_scope WHERE project_id=? AND scope_ref=?",
+                r -> r.getLong(1), project, scopeRef);
+        if (version == null) throw stale();
+        int members = query(db, "SELECT count(*) FROM material_project_scope_member WHERE project_id=? AND scope_version=?",
+                r -> r.getInt(1), project, version);
+        int ready = query(db, """
+                SELECT count(*) FROM material_project_scope_member m
+                JOIN material_revision r USING(project_id,revision_id)
+                JOIN material_import_task t USING(project_id,revision_id)
+                WHERE m.project_id=? AND m.scope_version=? AND r.state='READY' AND t.state='SUCCEEDED'
+                """, r -> r.getInt(1), project, version);
+        return members == 0 || ready != members;
+    }
+
+    private boolean questionWaiting(Connection db, String sid, ObjectNode position, String qid) throws SQLException {
+        var project = query(db, "SELECT project_id FROM session WHERE sid=?", r -> r.getString(1), sid);
+        if (project == null) return true;
+        var scopeRef = text(position, "scopeRef");
+        if (!scopeRef.isEmpty() && materialWaiting(db, project, scopeRef)) return true;
+        return query(db, """
+                SELECT 1 FROM question_source s
+                JOIN material_revision r ON r.project_id=? AND r.revision_id=s.revision_id
+                JOIN material_import_task t ON t.project_id=r.project_id AND t.revision_id=r.revision_id
+                WHERE s.sid=? AND s.qid=? AND r.state='READY' AND t.state='SUCCEEDED'
+                """, r -> true, project, sid, qid) == null;
+    }
+
+    private void promoteWaiting(String project, String session) {
+        boolean waiting;
+        try {
+            waiting = read(db -> "WAITING".equals(text(active(db, project, session).position.path("presentation"), "phase")));
+        } catch (RuntimeException notWaiting) {
+            return;
+        }
+        if (!waiting) return;
+        try {
+            write((db, now) -> {
+                var row = active(db, project, session);
+                var shown = row.position.withObject("presentation");
+                if (!"WAITING".equals(text(shown, "phase"))) return null;
+                var scopeRef = text(row.position, "scopeRef");
+                if (scopeRef.isEmpty() || materialWaiting(db, project, scopeRef)) return null;
+                var qid = text(row.position, "questionId");
+                if (qid.isEmpty()) {
+                    var source = source(db, project, scopeRef);
+                    qid = id();
+                    prepareQuestions(db, session, row.draft, qid, source);
+                    row.position.put("questionId", qid);
+                }
+                shown.put("presentationId", id()).put("visibleQuestionId", qid).put("phase", "PRESENTING")
+                        .put("channel", "TEXT").put("elapsedMs", 0).put("canContinue", false);
+                row.position.withObject("input").put("kind", "TEXT").put("inputVersion", 0).put("segmentId", id()).put("text", "");
+                row.position.put("status", "ACTIVE");
+                merge(db, row, row.elapsed);
+                return null;
+            });
+        } catch (Rejected | IllegalStateException stillWaiting) {
+            // Delivery is retried on the next read; invalid or changing sources do not expose a stem.
+        }
+    }
+
+    private Source source(Connection db, String project, String scopeRef) throws SQLException {
+        validateScope(db, project, scopeRef);
+        return sources(db, project, scopeRef, false).get(0);
+    }
+
+    List<Source> sources(Connection db, String project, String scopeRef, boolean live) throws SQLException {
+        validateScope(db, project, scopeRef);
         if (!live && !fixture) throw reject(409, "SOURCE_FIXTURE_UNAVAILABLE", "EDIT");
         try (var stmt = prepare(db, """
                 SELECT r.revision_id,t.byte_count,t.source_hash,r.source_version,r.parse_version,r.chunk_version,
@@ -170,6 +256,7 @@ final class WorkspaceChecks implements Checks {
     }
 
     public Object read(String project, String session) {
+        promoteWaiting(project, session);
         return read(db -> {
             var row = active(db, project, session);
             var result = snapshot(row);
@@ -480,7 +567,8 @@ final class WorkspaceChecks implements Checks {
             if (next != null) {
                 row.position.remove("hint");
                 row.position.put("questionId",next); row.position.remove("answerId"); row.position.remove("attemptId"); row.position.remove("questionAnswerId"); row.position.remove("adoptedEvaluationId");
-                var shown=row.position.withObject("presentation"); shown.put("presentationId",id()).put("visibleQuestionId",next).put("phase","PRESENTING").put("channel","TEXT").put("elapsedMs",0).put("canContinue",false);
+                boolean waiting = questionWaiting(db, session, row.position, next);
+                var shown=row.position.withObject("presentation"); shown.put("presentationId",id()).put("visibleQuestionId",next).put("phase",waiting?"WAITING":"PRESENTING").put("channel","TEXT").put("elapsedMs",0).put("canContinue",false);
                 row.position.put("status","ACTIVE").remove("contentVersion");
                 row.position.withObject("input").put("kind","TEXT").put("inputVersion",0).put("segmentId",id()).put("text","");
             } else { row.position.withObject("presentation").put("phase","ENDED").put("canContinue",false); row.position.put("status","COMPLETED"); }
@@ -505,7 +593,7 @@ final class WorkspaceChecks implements Checks {
             var baseDraft=query(db,"SELECT did FROM savepoint_record WHERE sid=? AND save_id IS ?",r->r.getString(1),session,base);
             execute(db,"UPDATE outbox SET state='CANCELLED',finished_at=max(created_at,?),worker_id=NULL,claimed_at=NULL,lease_until=NULL WHERE sid=? AND did=? AND state IN ('PENDING','CLAIMED','RUNNING')",now,session,draft);
             execute(db,"UPDATE attempt SET state='CANCELLED',reason='DISCARDED',retryable=0 WHERE sid=? AND did=? AND state IN ('QUEUED','RUNNING')",session,draft);
-            if(baseDraft!=null) cleanupDraftRows(db,session,draft);
+            cleanupDraftRows(db,session,draft);
             execute(db,"UPDATE draft SET state='DISCARDED',cp=cp+1 WHERE sid=? AND did=? AND state='ACTIVE' AND cv=? AND cp=?",session,draft,cv,row.cp);
                 return new Result(200,operationResult(operation,null,base));
             }
