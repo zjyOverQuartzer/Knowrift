@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, computed } from 'vue'
+import Glyph from "./Glyph.vue"
+import { onMounted, onUnmounted, ref, computed, watch } from 'vue'
 import { startCheck } from './bridge/checks'
 import {
   materialMessage, pickMaterial, projectMaterials, readImportTask, readOriginal, searchMaterials as searchMaterialsApi, selectScope,
@@ -7,7 +8,7 @@ import {
 } from './bridge/materials'
 
 const props = defineProps<{ project: Project }>()
-const emit = defineEmits<{ check: [session: string]; live: [scopeRef: string] }>()
+const emit = defineEmits<{ check: [session: string]; live: [scopeRef: string]; scope: [view: ProjectMaterials, changed: boolean] }>()
 const mode = ref<'local' | 'online'>('local')
 let start: { scopeRef: string; key: string } | undefined
 const view = ref<ProjectMaterials>()
@@ -23,6 +24,7 @@ const failure = ref('')
 const changed = computed(() => JSON.stringify(draft.value) !== JSON.stringify(view.value?.scope.ready ?? []))
 const stateLabels = { QUEUED: '待处理', SUCCEEDED: '可使用', PARTIAL: '正文可使用，有缺口', FAILED: '导入失败' }
 const selected = computed(() => new Set(view.value?.scope.ready ?? []))
+watch([view, changed], ([current, dirty]) => { if (current) emit('scope',current,dirty) })
 let active = true
 let selection: { signature: string; key: string } | undefined
 
@@ -49,7 +51,7 @@ async function act(work: () => Promise<void>) {
   try {
     await work()
   } catch (error) {
-    if (active) failure.value = error === 'SOURCE_FIXTURE_UNAVAILABLE' ? '当前资料尚无可用的检验题。' : materialMessage(error)
+    if (active) failure.value = error === 'SOURCE_FIXTURE_UNAVAILABLE' ? '当前资料没有可用的离线题。请单独导入随包的同名资料.md。' : materialMessage(error)
   } finally {
     if (active) busy.value = false
   }
@@ -145,15 +147,46 @@ function search() {
 
 <template>
   <div class="project-materials" aria-labelledby="project-heading">
-    <h2 id="project-heading">检验范围</h2>
-    <div class="project-actions">
-      <button type="button" :disabled="busy || !view" @click="importMarkdown">选择学习资料（可多选）</button>
-      <button type="button" class="secondary" :disabled="busy" @click="refresh">刷新项目</button>
+    <div class="project-actions material-head">
+      <h2 id="project-heading">学习资料</h2>
+      <button type="button" :disabled="busy || !view" @click="importMarkdown"><Glyph name="upload" />选择学习资料（可多选）</button>
+      <button type="button" class="secondary" :disabled="busy" @click="refresh"><Glyph name="refresh" />刷新项目</button>
     </div>
     <p v-if="failure" class="feedback failed" role="alert">{{ failure }}</p>
     <p v-if="message" class="feedback" role="status">{{ message }}</p>
     <template v-if="view">
       <p class="notice">范围版本 {{ view.scope.scopeVersion }} · 已选 {{ view.scope.ready.length }} 份资料</p>
+      <div v-if="!view.materials.length" class="empty">
+        <Glyph name="file" /><strong>添加第一份资料</strong>
+        <p>支持 PDF、DOC、DOCX 和 Markdown。导入后勾选资料，保存检验范围。</p>
+        <p>体验离线答题，请只导入演示包里的「同名资料.md」。</p>
+      </div>
+      <ul v-else class="materials-list" aria-label="项目资料">
+        <li v-for="material in view.materials" :key="material.revisionId">
+          <label class="material-choice">
+            <input v-model="draft" type="checkbox" :value="material.revisionId"
+                   :aria-label="material.displayName + ' · ' + material.revisionId.slice(0, 8)"
+                   :disabled="busy || !['SUCCEEDED', 'PARTIAL'].includes(material.state)" />
+            <Glyph name="file" /><span><strong>{{ material.displayName }}</strong>
+              <small>{{ material.revisionId.slice(0, 8) }} · {{ stateLabels[material.state] }}</small>
+            </span>
+          </label>
+          <p v-if="material.reason" class="material-gap">{{ materialMessage(material.reason) }}</p>
+          <button v-if="selected.has(material.revisionId)" class="secondary" type="button"
+                  :disabled="busy" @click="openOriginal(material.revisionId)">查看原文</button>
+        </li>
+      </ul>
+      <button v-if="view.materials.length" type="button" :disabled="busy || !changed || !draft.length"
+              @click="saveSelection">保存资料范围</button>
+      <section v-if="view.scope.ready.length" class="practice-bar">
+        <h3><Glyph name="book" />日常检验</h3>
+        <div class="project-actions" role="radiogroup" aria-label="检验方式">
+          <label><input v-model="mode" type="radio" value="local" /> 离线演示</label>
+          <label><input v-model="mode" type="radio" value="online" /> DeepSeek 练习</label>
+        </div>
+        <p class="notice">{{ mode === 'local' ? '使用随包的同名资料.md，离线完成两题。' : '按资料与标题顺序练习，最多 10 段，每段不超过 400 字符。打开预览免费，发送前逐次确认。' }}</p>
+        <button type="button" :disabled="busy || changed" @click="beginCheck"><Glyph name="play" />开始日常检验</button>
+      </section>
       <details v-if="nodes.length" class="study-graph">
         <summary>知识图谱与学习顺序 · {{ nodes.length }} 个资料主题</summary>
         <p class="notice">按已确认的先修关系排序，同等条件下优先学习重要度高的主题。点击「查看依据」定位原文。</p>
@@ -197,32 +230,6 @@ function search() {
         </ul>
         <p v-else-if="searchResult" class="notice">当前范围没有匹配片段。</p>
       </section>
-      <p v-if="!view.materials.length" class="notice">支持本机解析 PDF、DOC、DOCX 和 Markdown。导入后，勾选要检验的资料，再保存范围。</p>
-      <ul v-else class="materials-list" aria-label="项目资料">
-        <li v-for="material in view.materials" :key="material.revisionId">
-          <label class="material-choice">
-            <input v-model="draft" type="checkbox" :value="material.revisionId"
-                   :aria-label="material.displayName + ' · ' + material.revisionId.slice(0, 8)"
-                   :disabled="busy || !['SUCCEEDED', 'PARTIAL'].includes(material.state)" />
-            <span><strong>{{ material.displayName }}</strong>
-              <small>{{ material.revisionId.slice(0, 8) }} · {{ stateLabels[material.state] }}</small>
-            </span>
-          </label>
-          <p v-if="material.reason" class="material-gap">{{ materialMessage(material.reason) }}</p>
-          <button v-if="selected.has(material.revisionId)" class="secondary" type="button"
-                  :disabled="busy" @click="openOriginal(material.revisionId)">查看原文</button>
-        </li>
-      </ul>
-      <button v-if="view.materials.length" type="button" :disabled="busy || !changed || !draft.length"
-              @click="saveSelection">保存资料范围</button>
-      <template v-if="view.scope.ready.length">
-        <div class="project-actions" role="radiogroup" aria-label="检验方式">
-          <label><input v-model="mode" type="radio" value="local" /> 离线演示</label>
-          <label><input v-model="mode" type="radio" value="online" /> DeepSeek 练习</label>
-        </div>
-        <p class="notice">{{ mode === 'local' ? '使用随包的同名资料.md，离线完成两题。' : '按资料与标题顺序练习，最多 10 段，每段不超过 400 字符。打开预览免费，发送前逐次确认。' }}</p>
-        <button type="button" :disabled="busy || changed" @click="beginCheck">开始日常检验</button>
-      </template>
     </template>
     <article v-if="original" class="material-original" aria-labelledby="original-heading">
       <h3 id="original-heading">原文 · {{ original.displayName }}</h3>

@@ -6,7 +6,7 @@ import { checkItems, clock, edit, follow, pauseCheck, present, readCheck, target
 import { closeDraft, readOperationReceipt } from './bridge/session-lifecycle'
 
 const props = defineProps<{ project: string; session: string; ready: boolean }>()
-const emit = defineEmits<{ exit: [] }>()
+const emit = defineEmits<{ exit: []; insights: [] }>()
 const pair = ref<CheckPair>()
 const items = ref<string[]>([])
 const editor = ref<HTMLTextAreaElement>()
@@ -78,6 +78,7 @@ function install(incoming: CheckPair) {
   const newQuestion = scopeIdentity !== identity
   if (!newQuestion && visibleInput.inputVersion < inputVersion) return
   const dirty = text.value !== storedText
+  if (JSON.stringify(incoming.visible.feedback) !== JSON.stringify(pair.value?.visible.feedback)) emit('insights')
   pair.value = incoming
   if (newQuestion) {
     hintText.value = ''

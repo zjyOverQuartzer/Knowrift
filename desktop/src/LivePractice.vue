@@ -3,8 +3,8 @@ import { nextTick, onMounted, ref } from 'vue'
 import { paid, practice, type Action } from './bridge/practice'
 import { readModelSettings } from './bridge/model-settings'
 
-const props = defineProps<{ projectId: string; scopeRef: string; review: boolean }>()
-const emit = defineEmits<{ exit: [] }>()
+const props = defineProps<{ projectId: string; scopeRef: string; review: boolean; initialIndex?: number }>()
+const emit = defineEmits<{ exit: []; insights: [] }>()
 const verdict = { SUPPORTED: '回答正确', INCORRECT: '回答有误', INCOMPLETE: '还需补充', UNCERTAIN: '暂时无法判断' }
 type Practice = {
   code?: string
@@ -37,7 +37,7 @@ const retestAnswer = ref('')
 const saved = ref(false)
 const message = ref('')
 const panel = ref<HTMLElement>()
-onMounted(() => void run(props.review ? 'review' : 'preview', props.review ? 0 : -1))
+onMounted(() => void run(props.review ? 'review' : 'preview', props.initialIndex ?? (props.review ? 0 : -1)))
 async function run(action: Action, index = view.value?.index ?? -1) {
   if (busy.value) return
   busy.value = true
@@ -63,6 +63,7 @@ async function run(action: Action, index = view.value?.index ?? -1) {
       return
     }
     view.value = data
+    if (action !== 'preview' && action !== 'review') emit('insights')
     saved.value = action === 'edit'
     markdown.value = data.summary?.markdown ?? ''
     answer.value = data.draft ?? ''

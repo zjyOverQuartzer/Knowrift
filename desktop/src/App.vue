@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { assistanceLabel, findingLabel } from './bridge/checks'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import Glyph from "./Glyph.vue"
+import { nextTick, computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { readHost, type HostStatus } from './bridge/host'
 import { createProject, materialMessage, type Project } from './bridge/materials'
 import ProjectMaterials from './ProjectMaterials.vue'
 import ModelSettings from './ModelSettings.vue'
+import StudyInsights from './StudyInsights.vue'
+import { projectMaterials, readOriginal, type ProjectMaterials as MaterialsView, type Original } from './bridge/materials'
+import type { InsightFinding, InsightPoint } from './bridge/insights'
 import DailyCheck from './DailyCheck.vue'
 import LivePractice from './LivePractice.vue'
 import { practice, type PracticeHistory } from './bridge/practice'
@@ -19,6 +23,50 @@ let reading = false
 let mounted = false
 let checkedJournal = false
 const project = ref<Project>()
+const insightView = ref<MaterialsView>()
+const editedScope = ref(false)
+const insightOpen = ref(true)
+const insightRefresh = ref(0)
+const insightTrigger = ref<HTMLButtonElement>()
+const evidence = ref<Original>()
+const evidenceTarget = ref<HTMLElement>()
+const evidenceError = ref('')
+const drawer = ref<HTMLDialogElement>()
+function setDrawer(el: unknown) { drawer.value = el instanceof HTMLDialogElement ? el : undefined }
+const media = typeof window === 'undefined' ? undefined : window.matchMedia('(max-width: 1160px)')
+const compact = ref(media?.matches ?? false)
+const updateMedia = () => { compact.value = media?.matches ?? false; insightOpen.value = !compact.value && !activeCheck.value && !live.value }
+onMounted(() => { updateMedia(); media?.addEventListener('change',updateMedia) })
+onUnmounted(() => media?.removeEventListener('change',updateMedia))
+let evidenceRequest = 0
+function toggleInsights(open: boolean) {
+  insightOpen.value = open
+  if (!open) void nextTick(() => insightTrigger.value?.focus())
+}
+function readScope(view: MaterialsView, changed: boolean) {
+  insightView.value = view
+  editedScope.value = changed
+}
+async function openEvidence(point: InsightPoint) {
+  const id = insightProject.value
+  const version = insightView.value?.scope.scopeVersion
+  if (!id || version === undefined) return
+  const request = ++evidenceRequest
+  evidenceError.value = ''
+  try {
+    const result = await readOriginal(id, point.revision, version, undefined, point.fragment || undefined)
+    if (request !== evidenceRequest) return
+    evidence.value = result
+    if (compact.value) insightOpen.value = false
+    await nextTick()
+    evidenceTarget.value?.focus()
+  } catch {
+    if (request !== evidenceRequest) return
+    evidenceError.value = '暂时无法定位原文，请核对资料范围后重试。'
+    if (compact.value) insightOpen.value = false
+  }
+}
+
 const activeCheckKey = 'knowrift-visible-check'
 function readActiveCheck(): { project: string; session: string } | undefined {
   try {
@@ -28,13 +76,36 @@ function readActiveCheck(): { project: string; session: string } | undefined {
 }
 const activeCheck = ref(readActiveCheck())
 const history = ref<HistoryPage>()
-const live = ref<{ scope: string; review: boolean }>()
+const live = ref<{ scope: string; review: boolean; index?: number }>()
+const insightProject = computed(() => activeCheck.value?.project ?? project.value?.projectId ?? '')
+const canShowInsights = computed(() => Boolean(insightProject.value && !showingSettings.value &&
+  workspace.value.phase === 'ready' && (!live.value || (!live.value.review && live.value.scope === insightView.value?.scope.scopeRef))))
 const liveHistory = ref<PracticeHistory>()
+watch(insightProject, async (id, _previous, cleanup) => {
+  insightView.value = undefined
+  editedScope.value = false
+  let valid = true
+  cleanup(() => { valid = false })
+  if (!id) return
+  try {
+    const data = await projectMaterials(id)
+    if (valid && !insightView.value) insightView.value = data
+  } catch { /* Project materials may still be loading. */ }
+}, { immediate: true })
+watch(() => [insightProject.value, insightView.value?.scope.scopeRef], () => {
+  evidenceRequest++
+  evidence.value = undefined
+  evidenceError.value = ''
+})
+watch([drawer, insightOpen], ([dialog, open]) => {
+  if (dialog && open && !dialog.open) dialog.showModal()
+  if (dialog?.open && !open) dialog.close()
+}, { flush: 'post' })
 const liveOffset = ref(0)
-function openLive(scope: string, review = false) {
+function openLive(scope: string, review = false, index?: number) {
   if (!canLeaveSummary()) return
   viewedSavepoint.value = undefined
-  live.value = { scope, review }
+  live.value = { scope, review, index }
 }
 function leaveLive() {
   live.value = undefined
@@ -48,6 +119,10 @@ const summarySavedDraft = ref('')
 const summaryBusy = ref(false)
 const summaryMessage = ref('')
 const historyMode = ref(false)
+watch(() => [Boolean(activeCheck.value || live.value), historyMode.value] as const, ([practice]) => {
+  insightOpen.value = !practice && !compact.value
+  insightRefresh.value++
+})
 const navigating = computed(() => historyLoading.value || summaryBusy.value || creating.value)
 function canLeaveSummary() {
   return !navigating.value && (!viewedSavepoint.value || summaryDraft.value === summarySavedDraft.value ||
@@ -106,6 +181,18 @@ async function viewSavepoint(entry: HistoryPage['items'][number]) {
     summaryMessage.value = ''
   } catch { historyFailure.value = '保存点暂时无法读取。' }
   finally { historyLoading.value = false }
+}
+async function openInsightReview(finding: InsightFinding) {
+  if (activeCheck.value || live.value) return
+  if (finding.savepoint && finding.session) {
+    if (!canLeaveSummary()) return
+    if (compact.value) insightOpen.value = false
+    await openHistory()
+    await viewSavepoint({ sessionId: finding.session, headSavepointId: finding.savepoint,
+      topic: finding.title, mode: 'DAILY', activeDraftId: null, savedAtMs: null, status: 'FINISHED' })
+  } else if (finding.index !== null && insightView.value?.scope.scopeRef) {
+    openLive(insightView.value.scope.scopeRef, false, finding.index)
+  }
 }
 async function loadSummaryIntoView(replaceDraft: boolean) {
   if (!project.value || !viewedSavepoint.value) return false
@@ -226,6 +313,42 @@ async function restoreActive(entry: HistoryPage['items'][number]) {
 }
 const showingSettings = ref(false)
 const projectName = ref('')
+const nameField = ref<HTMLInputElement>()
+const sidebar = ref(true)
+const asList = ref(false)
+const query = ref('')
+const recentIds = ref<string[]>([])
+try {
+  const saved = JSON.parse(localStorage.getItem('knowrift-recent-projects') ?? '[]')
+  if (Array.isArray(saved)) recentIds.value = saved.filter(id => typeof id === 'string')
+} catch { /* Use the default project order. */ }
+const recentPracticeId = ref('')
+try { recentPracticeId.value = localStorage.getItem('knowrift-recent-practice') ?? '' } catch { /* Desktop storage unavailable. */ }
+const recentPractice = computed(() => workspace.value.projects.find(p => p.projectId === recentPracticeId.value))
+const recentProjects = computed(() => recentIds.value.slice(0,4)
+  .flatMap(id => workspace.value.projects.filter(p => p.projectId === id)))
+watch([project, activeCheck, live], ([entry, check, practice]) => {
+  if (!entry) return
+  recentIds.value = [entry.projectId, ...recentIds.value.filter(id => id !== entry.projectId)].slice(0,12)
+  try { localStorage.setItem('knowrift-recent-projects', JSON.stringify(recentIds.value)) } catch { /* Desktop storage unavailable. */ }
+  if (check || (practice && !practice.review)) {
+    recentPracticeId.value = entry.projectId
+    try { localStorage.setItem('knowrift-recent-practice',entry.projectId) } catch { /* Desktop storage unavailable. */ }
+  }
+}, { flush: 'sync' })
+async function resumeRecent() {
+  const recent = recentPractice.value
+  if (!recent) return
+  chooseProject(recent)
+  if (project.value?.projectId === recent.projectId) await openHistory()
+}
+const projects = computed(() => workspace.value.projects.filter(p =>
+  p.name.toLowerCase().includes(query.value.trim().toLowerCase())))
+async function newProject() {
+  chooseProject()
+  await nextTick()
+  nameField.value?.focus()
+}
 const creating = ref(false)
 const createFailure = ref('')
 let creation: { name: string; key: string } | undefined
@@ -316,69 +439,95 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main :class="{ focused: activeCheck || live }">
-    <aside v-if="!activeCheck && !live">
-      <div class="brand"><img src="./mark.svg" alt="" width="36" height="36" />知隙 <span>Knowrift</span></div>
+  <main :class="{ focused: activeCheck || live, collapsed: !sidebar, 'with-insights': canShowInsights && insightOpen && !compact }">
+    <aside v-if="!activeCheck && !live && sidebar">
+      <div class="brand"><img src="./brand.png" alt="" width="36" height="36" />知隙 <span>Knowrift</span></div>
       <template v-if="workspace.phase === 'ready'">
-        <button class="new-project" type="button" :disabled="navigating" @click="chooseProject()">
-          <span aria-hidden="true">＋</span> 新建项目
-        </button>
-        <h2 class="shelf">我的项目</h2>
+        <nav aria-label="工作区导航">
+          <button :disabled="navigating" :aria-pressed="!project && !showingSettings" @click="chooseProject()"><Glyph name="home" />工作台</button>
+          <button :disabled="navigating" @click="newProject"><Glyph name="plus" />新建项目</button>
+        </nav>
+        <h2 class="shelf">我的项目 <small>{{ workspace.projects.length }}</small></h2>
         <ul class="project-list" aria-label="本机项目">
           <li v-for="entry in workspace.projects" :key="entry.projectId">
-            <button type="button" :disabled="navigating" :aria-pressed="!showingSettings && project?.projectId === entry.projectId"
-                    @click="chooseProject(entry)">
-              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                <path d="M2 5a2 2 0 0 1 2-2h4l2 3h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/>
-              </svg>{{ entry.name }}
+            <button :disabled="navigating" :title="entry.name" :aria-pressed="!showingSettings && project?.projectId === entry.projectId" @click="chooseProject(entry)">
+              <Glyph name="folder" /><span>{{ entry.name }}</span>
             </button>
           </li>
         </ul>
-        <small v-if="!workspace.projects.length">暂无项目</small>
-        <button class="settings-link" type="button" :disabled="navigating"
-                @click="showingSettings = !showingSettings">{{ showingSettings ? '返回工作区' : '打开模型设置' }}</button>
+        <small v-if="!workspace.projects.length" class="empty-side">暂无项目</small>
+        <button class="settings-link" :disabled="navigating" :aria-pressed="showingSettings"
+                @click="showingSettings = !showingSettings"><Glyph name="settings" />{{ showingSettings ? '返回工作区' : '打开模型设置' }}</button>
       </template>
     </aside>
     <section class="desk" aria-labelledby="title">
       <header class="desk-header">
-        <h1 id="title">{{ activeCheck ? (project?.name || '知隙') : showingSettings ? '模型设置' : project ? project.name : '工作区' }}</h1>
+        <button v-if="!activeCheck && !live" class="icon-only" :aria-label="sidebar ? '收起侧栏' : '展开侧栏'" :aria-expanded="sidebar" @click="sidebar = !sidebar"><Glyph name="side" /></button>
+        <img v-else src="./brand.png" alt="" width="26" height="26" />
+        <button v-if="!activeCheck && !live && (project || showingSettings)" class="crumb" :disabled="navigating" @click="chooseProject()">工作台</button>
+        <Glyph v-if="!activeCheck && !live && (project || showingSettings)" name="arrow" />
+        <h1 id="title">{{ activeCheck ? (project?.name || '知隙') : showingSettings ? '模型设置' : project ? project.name : '工作台' }}</h1>
         <span :class="{ online: workspace.phase === 'ready' }" role="status">{{ coreLabel }}</span>
+        <button v-if="canShowInsights" ref="insightTrigger" class="insight-trigger" :aria-expanded="insightOpen" @click="toggleInsights(!insightOpen)"><Glyph name="graph" />学习洞察</button>
       </header>
       <p v-if="host.state === 'failed'" class="notice">未能读取宿主版本，请重新检查或重启桌面程序。</p>
       <p v-else-if="host.state === 'preview'" class="notice">请打开桌面程序检查宿主连接。</p>
       <p v-else-if="workspace.phase === 'starting'" class="notice">正在检查数据库并启动核心服务…</p>
       <p v-else-if="workspace.phase !== 'ready'" class="notice">{{ reason }}</p>
       <DailyCheck v-if="activeCheck" :key="activeCheck.session" :project="activeCheck.project" :session="activeCheck.session"
-                  :ready="workspace.phase === 'ready'" @exit="exitCheck" />
+                  :ready="workspace.phase === 'ready'" @exit="exitCheck" @insights="insightRefresh++" />
       <ModelSettings v-if="workspace.phase === 'ready' && showingSettings" />
       <LivePractice v-if="project && live" :project-id="project.projectId" :scope-ref="live.scope"
-                    :review="live.review" @exit="leaveLive" />
+                    :review="live.review" :initial-index="live.index" @exit="leaveLive" @insights="insightRefresh++" />
       <template v-if="workspace.phase === 'ready' && !showingSettings && !activeCheck && !live">
         <nav v-if="project" class="project-actions tabs" aria-label="项目视图">
-          <button type="button" :aria-pressed="!historyMode" :disabled="navigating" @click="historyMode && chooseProject(project)">{{ historyMode ? '返回项目' : '项目资料' }}</button>
-          <button type="button" :aria-pressed="historyMode" :disabled="navigating" @click="!historyMode && openHistory()">历史记录</button>
+          <button type="button" :aria-pressed="!historyMode" :disabled="navigating" @click="historyMode && chooseProject(project)"><Glyph name="folder" />{{ historyMode ? '返回项目' : '项目资料' }}</button>
+          <button type="button" :aria-pressed="historyMode" :disabled="navigating" @click="!historyMode && openHistory()"><Glyph name="history" />历史记录</button>
         </nav>
         <div v-else class="welcome">
-          <svg class="book" viewBox="0 0 250 154" aria-hidden="true">
-            <g v-for="i in 7" :key="i" :transform="'translate(0 ' + (7-i)*4 + ')'">
-              <path d="M18 27Q83 18 122 56V122Q72 89 18 98Z" fill="#f7fbff" stroke="#466acc" stroke-width="1.7"/>
-              <path d="M128 56Q169 18 232 27V98Q176 89 128 122Z" fill="#cfeaf8" stroke="#3155ac" stroke-width="1.7"/>
-            </g>
-            <path d="M160 18q16 0 18-17 1 16 18 17-17 3-18 19-3-16-18-19" fill="#254abb"/>
-            <path d="M40 46q34 0 63 18M40 60q34 0 63 18M40 74q27 0 42 9" fill="none" stroke="#8aa9e0" stroke-width="3"/>
-          </svg>
-          <h2>{{ workspace.projects.length ? '继续学习，或创建新项目' : '创建第一个学习项目' }}</h2>
-          <p class="notice">{{ workspace.projects.length ? '从项目目录打开资料，或从历史记录继续上次的检验。' : '按课程或主题整理资料，检验后可以回看回答和总结。' }}</p>
-        <form class="project-actions project-create" @submit.prevent="addProject">
-          <label>
-            <span>项目名称</span>
-            <input v-model="projectName" maxlength="120" required placeholder="例如，操作系统" />
-          </label>
-          <button type="submit" :disabled="creating || !projectName.trim()">创建项目</button>
-        </form>
-        <p v-if="createFailure" class="feedback failed" role="alert">{{ createFailure }}</p>
+          <div class="workspace-heading"><span><Glyph name="home" /> 个人工作台</span><h2>学习工作台</h2><p>整理资料、检验理解，回到原文补上盲点。</p></div>
+          <section v-if="recentPractice && !query" class="resume-project">
+            <span class="tile"><Glyph name="history" /></span>
+            <span><small>最近练习</small><strong>{{ recentPractice.name }}</strong></span>
+            <button class="secondary" @click="resumeRecent">查看练习记录 <Glyph name="arrow" /></button>
+          </section>
+          <nav v-if="recentProjects.length && !query" class="recent-projects" aria-label="最近项目">
+            <small>最近打开</small>
+            <button v-for="entry in recentProjects" :key="entry.projectId" class="secondary" @click="chooseProject(entry)"><Glyph name="folder" />{{ entry.name }}</button>
+          </nav>
+          <section class="launch">
+            <h2>{{ workspace.projects.length ? '添加项目' : '创建第一个学习项目' }}</h2>
+            <p>按课程或主题整理资料，随时练习和复盘。</p>
+            <form class="project-actions project-create" @submit.prevent="addProject">
+              <label><Glyph name="folder" /><input ref="nameField" aria-label="项目名称" v-model="projectName" maxlength="120" required placeholder="输入项目名称，例如操作系统" /></label>
+              <button type="submit" :disabled="creating || !projectName.trim()"><Glyph name="plus" />{{ creating ? '创建中…' : '创建项目' }}</button>
+            </form>
+            <p v-if="createFailure" class="feedback failed" role="alert">{{ createFailure }}</p>
+          </section>
+          <header class="library">
+            <h2>我的项目 <small>{{ workspace.projects.length }}</small></h2>
+            <template v-if="workspace.projects.length">
+              <label><Glyph name="search" /><input v-model="query" type="search" aria-label="搜索项目" placeholder="搜索项目" /></label>
+              <div class="switch">
+                <button v-for="list in [false,true]" :key="String(list)" :aria-label="list ? '列表视图' : '卡片视图'" :aria-pressed="asList === list" @click="asList=list"><Glyph :name="list ? 'list' : 'grid'" /></button>
+              </div>
+            </template>
+          </header>
+          <ul v-if="projects.length" class="library-grid" :class="{ rows: asList }">
+            <li v-for="entry in projects" :key="entry.projectId">
+              <button :title="entry.name" :disabled="navigating" @click="chooseProject(entry)">
+                <span class="tile"><Glyph name="book" /></span><strong>{{ entry.name }}</strong><Glyph name="arrow" />
+              </button>
+            </li>
+          </ul>
+          <div v-else class="empty">
+            <Glyph :name="workspace.projects.length ? 'search' : 'folder'" />
+            <strong>{{ workspace.projects.length ? '没有匹配的项目' : '还没有学习项目' }}</strong>
+            <button v-if="workspace.projects.length" class="secondary" @click="query=''">清空搜索</button>
+            <p v-else>在上方创建项目后，就可以导入学习资料了。</p>
+          </div>
         </div>
-        <ProjectMaterials v-if="project && !historyMode" :key="project.projectId" :project="project" @check="enterCheck" @live="openLive" />
+        <ProjectMaterials v-if="project && !historyMode" :key="project.projectId" :project="project" @check="enterCheck" @live="openLive" @scope="readScope" />
         <section v-if="project && historyMode" aria-label="历史记录" class="session-history">
           <h2>检验历史</h2>
           <p v-if="historyLoading" role="status">正在读取历史记录…</p>
@@ -445,6 +594,14 @@ onUnmounted(() => {
           </article>
         </section>
       </template>
+      <p v-if="evidenceError" class="feedback failed" role="alert">{{ evidenceError }}</p>
+      <article v-if="evidence" ref="evidenceTarget" tabindex="-1" class="material-original evidence-reader" aria-label="资料原文">
+        <header class="project-actions"><h2>{{ evidence.displayName }}</h2><button class="secondary" @click="evidence=undefined">关闭原文</button></header>
+        <section v-for="fragment in evidence.fragments" :key="fragment.fragmentId">
+          <h3>{{ fragment.headingPath.join(' / ') || '正文' }} · 第 {{ fragment.lineStart }}–{{ fragment.lineEnd }} 行</h3>
+          <pre>{{ fragment.body }}</pre>
+        </section>
+      </article>
       <details class="diagnostics" :open="workspace.phase !== 'ready'">
         <summary>运行状态</summary>
       <dl aria-live="polite" :aria-busy="checking">
@@ -465,5 +622,11 @@ onUnmounted(() => {
       </footer>
       </details>
     </section>
+    <component v-if="canShowInsights && insightOpen" :is="compact ? 'dialog' : 'section'" :ref="setDrawer"
+               class="insight-shell" aria-labelledby="insight-title" @cancel.prevent="toggleInsights(false)">
+      <StudyInsights :project="insightProject" :scope="insightView?.scope" :materials="insightView?.materials ?? []"
+                     :changed="editedScope" :refresh="insightRefresh" :practicing="Boolean(activeCheck || live)"
+                     @close="toggleInsights(false)" @source="openEvidence" @review="openInsightReview" />
+    </component>
   </main>
 </template>
