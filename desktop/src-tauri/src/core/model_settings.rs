@@ -76,7 +76,7 @@ pub fn execute(child: &mut Child, instance: &str, root: &Path, op: Operation) ->
             let mut command = json!({"op":"practice","index":p.index,"action":p.action,"projectId":p.project_id,
                 "scopeRef":p.scope_ref,"configVersion":p.config_version,"answer":p.answer,
                 "confirmed":p.confirmed,"digest":p.digest,"requestId":random_hex::<16>()?});
-            if !matches!(p.action.as_str(), "preview" | "history" | "review" | "draft" | "edit" | "rollback-review" | "save-review") {
+            if !matches!(p.action.as_str(), "preview" | "history" | "review" | "draft" | "edit" | "rollback-review" | "save-review" | "insights") {
                 if !p.confirmed || !matches!(p.action.as_str(), "question" | "evaluate" | "follow" | "correct" | "summary"
                     | "reassess" | "retest-question" | "retest-answer") {
                     return Err("INVALID_SETTINGS_REQUEST");

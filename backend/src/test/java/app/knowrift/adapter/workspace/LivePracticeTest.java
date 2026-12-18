@@ -39,6 +39,19 @@ class LivePracticeTest {
         var first=service.run(frame.put("action","question").put("confirmed",true).put("digest",preview.get("digest").toString()));
         assertEquals(2,first.get("total"));
         assertEquals("栈",((tools.jackson.databind.JsonNode)first.get("question")).path("title").asString());
+        var insight=service.run(new JsonMapper().createObjectNode()
+                    .put("projectId","P").put("scopeRef","S").put("index",0).put("action","insights"));
+        var points=new JsonMapper().valueToTree(insight.get("points"));
+        assertEquals(2,points.size(),insight.toString());
+        assertEquals("队列",points.get(1).path("title").asString());
+        assertEquals("队列遵循先进先出。",points.get(1).path("quote").asString());
+        assertEquals("f1",points.get(1).path("fragment").asString());
+        assertFalse(points.get(1).path("evaluated").asBoolean());
+        assertEquals(java.util.List.of(),insight.get("findings"));
+        var stale=service.run(new JsonMapper().createObjectNode().put("projectId","P")
+                .put("scopeRef","old").put("action","insights"));
+        assertEquals("STALE_VERSION",stale.get("code"));
+        assertEquals(2,calls.get());
         service.run(frame.put("action","evaluate").put("answer","后进先出").put("requestId","c".repeat(32)));
         var next=service.run(frame.put("action","preview").put("index",1));
         var prepared=service.run(frame.put("action","question").put("confirmed",true).put("digest",next.get("digest").toString()).put("requestId","b".repeat(32)));

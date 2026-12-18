@@ -63,7 +63,7 @@ final class LivePractice {
 
     static boolean local(String action) {
         return switch (action) {
-            case "history", "review", "preview", "draft", "edit", "rollback-review", "save-review", "decline" -> true;
+            case "history", "review", "preview", "draft", "edit", "rollback-review", "save-review", "decline", "insights" -> true;
             default -> false;
         };
     }
@@ -287,6 +287,50 @@ final class LivePractice {
         view.put("summary",edit == null ? stored(c,project,scope,"summary") : edit);
     }
 
+    private Map<String,Object> insights(java.sql.Connection c, String project, String scope) throws SQLException {
+        if (!PracticeInsights.current(c,project,scope)) return Map.of("code","STALE_VERSION");
+        var local = PracticeInsights.local(c,project,scope);
+        try (var st=c.prepareStatement("""
+                SELECT 1 FROM material_command_receipt
+                WHERE project_key=? AND operation IN ('practice.points','practice.question')
+                  AND (operation_key=? OR substr(operation_key,1,length(?)+1)=?||':') LIMIT 1
+                """)) {
+            st.setString(1,project); st.setString(2,scope); st.setString(3,scope); st.setString(4,scope);
+            try (var rows=st.executeQuery()) {
+                if (!rows.next()) return Map.of("points",local.points(),"findings",local.findings());
+            }
+        }
+        var planned=plan(c,project,scope,sources.read(c,project,scope));
+        for (int i=0;i<planned.size();i++) {
+            var entry=planned.get(i);
+            var source=entry.source();
+            var batch=stored(c,project,segmentKey(scope,entry.segment()),"points");
+            String key=itemKey(scope,i), id="model:"+key;
+            var question=stored(c,project,key,"question");
+            var extracted=batch==null ? null : batch.path("points").path(entry.pointIndex());
+            if (question==null && extracted==null) continue;
+            String quote=extracted==null ? field(question.path("evidence"),"quote") : field(extracted,"quote");
+            var result=stored(c,project,key,"result");
+            var point=new PracticeInsights.Point(id,field(extracted==null?question:extracted,"title"),
+                    source.revision(),source.fragment(),quote,result!=null);
+            local.points().add(point);
+            if (result==null) continue;
+            var adopted=stored(c,project,key,"reassessment");
+            var correction=stored(c,project,key,"correction");
+            var retest=stored(c,project,key,"retestResult");
+            var selected=adopted==null?result:adopted;
+            String status=field(selected,"status");
+            if ("SUPPORTED".equals(status) && "SUPPORTED".equals(field(result,"status"))) continue;
+            if ("SUPPORTED".equals(status)
+                    || (correction!=null && "SUPPORTED".equals(field(correction,"status")))
+                    || (retest!=null && "SUPPORTED".equals(field(retest,"status")))) status="FIXED";
+            local.findings().add(new PracticeInsights.Finding(id,point.title(),
+                    question==null?"":field(question,"prompt"),status,field(selected,"detail"),
+                    field(result,"answer"),point,null,null,i));
+        }
+        return Map.of("points",local.points(),"findings",local.findings());
+    }
+
     private Map<String,Object> execute(JsonNode frame) throws SQLException, IOException {
         String project = field(frame,"projectId"), scope = field(frame,"scopeRef");
         String action = field(frame,"action"), answer = field(frame,"answer");
@@ -294,6 +338,12 @@ final class LivePractice {
         if ("history".equals(action)) return history(project,requested);
         if (scope.isBlank() || scope.contains(":") || requested < -1)
             throw new IllegalArgumentException();
+        if ("insights".equals(action)) {
+            try (var c = db.connect()) {
+                c.setAutoCommit(false);
+                return insights(c, project, scope);
+            }
+        }
         var view = new LinkedHashMap<String,Object>();
         final WorkspaceChecks.Source source;
         final String key;

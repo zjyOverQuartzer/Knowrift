@@ -9,7 +9,7 @@ export interface PracticeHistory {
       pending?: { available: boolean; value: number };
       followUpCount: { available: boolean; value?: number }; answerModes: { available: boolean; independent?: number; assisted?: number } } }[]
 }
-export type Action = 'history' | 'preview' | 'review' | 'question' | 'evaluate' | 'draft' | 'follow' | 'correct' | 'summary' | 'edit'
+export type Action = 'history' | 'preview' | 'review' | 'question' | 'evaluate' | 'draft' | 'follow' | 'correct' | 'summary' | 'edit' | 'insights'
   | 'reassess' | 'rollback-review' | 'save-review' | 'retest-question' | 'retest-answer'
 export const paid = (action: Action) => ['question','evaluate','follow','correct','summary','reassess','retest-question','retest-answer'].includes(action)
 export function practice<T>(projectId: string, scopeRef: string, action: Action, index: number,
