@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$Jar,
     [Parameter(Mandatory)][string]$Java,
-    [Parameter(Mandatory)][string]$Sample,
+    [string]$Sample = (Join-Path $PSScriptRoot '同名资料.md'),
     [string]$LabSamples,
     [string]$RetrievalSamples,
     [Parameter(Mandatory)][string]$OutputDirectory
@@ -16,6 +16,11 @@ $exePath = (Get-Item -LiteralPath $Exe).FullName
 $jarPath = (Get-Item -LiteralPath $Jar).FullName
 $javaPath = (Get-Item -LiteralPath $Java).FullName
 $samplePath = (Get-Item -LiteralPath $Sample).FullName
+$fixture = Get-Content -LiteralPath (Join-Path $PSScriptRoot '同名资料.md') -Raw -Encoding utf8
+$sampleText = Get-Content -LiteralPath $samplePath -Raw -Encoding utf8
+if (($sampleText.Replace("`r`n", "`n").Trim()) -cne ($fixture.Replace("`r`n", "`n").Trim())) {
+    throw 'The offline demo sample must match scripts/demo/同名资料.md.'
+}
 if (Test-Path -LiteralPath $OutputDirectory) {
     throw "The candidate directory already exists: $OutputDirectory"
 }
@@ -23,7 +28,7 @@ $candidate = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
 $package = (New-Item -ItemType Directory -Path (Join-Path $candidate 'Knowrift-Demo')).FullName
 Copy-Item -LiteralPath $exePath -Destination (Join-Path $package 'knowrift.exe')
 Copy-Item -LiteralPath $jarPath -Destination (Join-Path $package 'knowrift-core.jar')
-Copy-Item -LiteralPath $samplePath -Destination (Join-Path $package '同名资料.md')
+[IO.File]::WriteAllText((Join-Path $package '同名资料.md'), $fixture, [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '快速演示.md') -Destination $package
 [IO.File]::WriteAllText((Join-Path $package '栈.md'), "# 栈`n`n栈按后进先出的顺序取出元素。", [Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText((Join-Path $package '栈与队列.md'), "# 栈`n`n栈按后进先出的顺序取出元素。`n`n# 队列`n`n普通队列按先进先出的顺序取出元素。", [Text.UTF8Encoding]::new($false))
