@@ -60,6 +60,9 @@ public final class ModelSettings {
                 }
             }
             case "read" -> view();
+            case "list" -> profiles();
+            case "profile" -> validProfile(str(frame,"profileId")) ? view(str(frame,"profileId")) : error("INVALID_MODEL_CONFIG");
+            case "activate" -> activate(frame);
             case "receipt" -> receipt(frame);
             case "save" -> save(frame);
             case "enable" -> setEnabled(frame);
@@ -84,42 +87,153 @@ public final class ModelSettings {
             return error("INVALID_MODEL_CONFIG");
         }
         var endpoint = normalized(uri);
+        var requested = str(input, "profileId");
+        var name = str(input, "name").strip();
+        boolean legacy = !input.has("profileId");
+        if (!legacy && (name.isEmpty() || name.length()>80 || name.codePoints().anyMatch(Character::isISOControl)
+                || (!requested.isEmpty() && !validProfile(requested)))) return error("INVALID_MODEL_CONFIG");
+        boolean[] changedActive = {false};
         boolean[] revoked = {false};
+        String[] savedId = {null};
         String failure = db.write((connection, now) -> {
-            var old = active(connection);
-            if (number(input, "configVersion") != old.version()) return "STALE_CONFIG";
+            var current = active(connection);
+            var activeId = snapshotProfile(connection,current.version());
+            if (legacy && number(input,"configVersion") != current.version()) return "STALE_CONFIG";
+            var id = legacy ? activeId : requested.isEmpty() ? null : requested;
+            var previous = id == null ? null : profile(connection,id);
+            if (id != null && (previous == null || (!legacy && number(input,"profileRevision") != previous.revision())))
+                return "STALE_CONFIG";
+            if (!legacy && id == null && number(input,"profileRevision") != 0) return "STALE_CONFIG";
+            if (previous == null && !legacy && "remove".equals(action)) return "INVALID_CREDENTIAL";
+            var old = previous == null ? new Config(0,"","","",null,0) : previous.config();
             boolean keep = "keep".equals(action);
-            boolean recipientChanged = !old.provider().equals(provider)
-                    || (old.version() != 0 && !endpoint.equals(normalized(URI.create(old.endpoint()))));
+            boolean recipientChanged = !old.provider().equals(provider) || !old.endpoint().equals(endpoint);
             if (old.ref() != null && recipientChanged && keep) return "CREDENTIAL_ACTION_REQUIRED";
             if ("replace".equals(action)) {
-                try (var sql = connection.prepareStatement(
-                        "SELECT 1 FROM service_config_version WHERE credential_ref=? LIMIT 1")) {
-                    sql.setString(1, replacement);
+                try (var sql = connection.prepareStatement("""
+                        SELECT 1 FROM service_config_version WHERE credential_ref=?
+                        UNION ALL SELECT 1 FROM model_profile WHERE credential_ref=? LIMIT 1
+                        """)) {
+                    sql.setString(1,replacement);
+                    sql.setString(2,replacement);
                     try (var rows = sql.executeQuery()) {
                         if (rows.next()) return "CREDENTIAL_ACTION_REQUIRED";
                     }
                 }
             }
             var ref = keep ? old.ref() : "replace".equals(action) ? replacement : null;
-            long keyVersion = keep ? old.keyVersion() : old.keyVersion() + 1;
-            execute(connection, "UPDATE service_config_version SET active=0 WHERE service_id=? AND active=1", SERVICE);
+            long keyVersion = keep ? old.keyVersion() : old.keyVersion()+1;
+            if (id == null) id = java.util.UUID.randomUUID().toString().replace("-","");
+            var config = new Config(0,provider,endpoint,model,ref,keyVersion);
+            var label = legacy ? previous == null ? provider : previous.name() : name;
             execute(connection, """
-                INSERT INTO service_config_version
-                  (service_id,version,provider,endpoint,model_name,credential_ref,credential_version,active)
-                  VALUES(?,?,?,?,?,?,?,1)
-                """, SERVICE, old.version() + 1, provider, endpoint, model, ref, keyVersion);
-            if (recipientChanged || "remove".equals(action)) {
-                revoke(connection, old);
-                revoked[0] = true;
+                INSERT INTO model_profile(profile_id,name,revision,provider,endpoint,model,credential_ref,credential_version)
+                VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(profile_id) DO UPDATE SET name=excluded.name,revision=excluded.revision,
+                  provider=excluded.provider,endpoint=excluded.endpoint,model=excluded.model,
+                  credential_ref=excluded.credential_ref,credential_version=excluded.credential_version
+                """,id,label,previous == null ? 1 : previous.revision()+1,provider,endpoint,model,ref,keyVersion);
+            savedId[0]=id;
+            if (legacy || id.equals(activeId)) {
+                publish(connection,current,id,config);
+                changedActive[0]=true;
+                if (!legacy || recipientChanged || "remove".equals(action)) {
+                    revoke(connection,current);
+                    revoked[0]=true;
+                }
             }
-            if (pending != null) finish(connection, pending.id(), "NOT_SENT");
             return null;
         });
         if (failure != null) return error(failure);
-        if (revoked[0]) cancelSocket();
-        pending = null;
-        return view();
+        if (changedActive[0]) resetProbe(!legacy);
+        if (legacy && revoked[0]) cancelSocket();
+        return legacy ? view() : view(savedId[0]);
+    }
+
+    private record Profile(String id, String name, long revision, Config config) {}
+
+    private static boolean validProfile(String id) { return "legacy".equals(id) || validId(id); }
+    private static Profile rowProfile(java.sql.ResultSet row) throws SQLException {
+        return new Profile(row.getString(1),row.getString(2),row.getLong(3),
+            new Config(0,row.getString(4),row.getString(5),row.getString(6),row.getString(7),row.getLong(8)));
+    }
+    private static Profile profile(Connection c, String id) throws SQLException {
+        try (var q=c.prepareStatement("SELECT * FROM model_profile WHERE profile_id=?")) {
+            q.setString(1,id);
+            try (var row=q.executeQuery()) { return row.next() ? rowProfile(row) : null; }
+        }
+    }
+    private static String snapshotProfile(Connection c, long version) throws SQLException {
+        try (var q=c.prepareStatement("SELECT profile_id FROM model_profile_snapshot WHERE service_id=? AND config_version=?")) {
+            q.setString(1,SERVICE);
+            q.setLong(2,version);
+            try (var row=q.executeQuery()) { return row.next() ? row.getString(1) : null; }
+        }
+    }
+    private static boolean practiceSupported(Config c) {
+        return "DeepSeek".equals(c.provider()) && "https://api.deepseek.com".equals(c.endpoint()) && "deepseek-flash".equals(c.model());
+    }
+    private static Map<String,Object> profileFields(Profile p, boolean current) {
+        var c=p.config();
+        return Map.of("profileId",p.id(),"name",p.name(),"profileRevision",p.revision(),"active",current,
+            "practiceSupported",practiceSupported(c),"provider",c.provider(),"endpoint",c.endpoint(),"model",c.model(),"credentialRef",ref(c));
+    }
+    private static java.util.List<String> retainedCredentials(Connection c) throws SQLException {
+        try (var q=c.prepareStatement("""
+                SELECT credential_ref FROM model_profile WHERE credential_ref IS NOT NULL
+                UNION SELECT credential_ref FROM service_config_version WHERE active=1 AND service_id=? AND credential_ref IS NOT NULL
+                """)) {
+            q.setString(1,SERVICE);
+            var refs=new java.util.ArrayList<String>();
+            try (var rows=q.executeQuery()) { while (rows.next()) refs.add(rows.getString(1)); }
+            return refs;
+        }
+    }
+    private Map<String,Object> profiles() throws SQLException {
+        try (var c=db.connect()) {
+            var active=active(c);
+            var id=snapshotProfile(c,active.version());
+            var rows=new java.util.ArrayList<Map<String,Object>>();
+            try (var q=c.prepareStatement("SELECT * FROM model_profile ORDER BY rowid");var r=q.executeQuery()) {
+                while(r.next()) { var p=rowProfile(r); rows.add(profileFields(p,p.id().equals(id))); }
+            }
+            return Map.of("profiles",rows,"activeVersion",active.version(),"retainedCredentials",retainedCredentials(c));
+        }
+    }
+    private void publish(Connection c, Config current, String id, Config next) throws SQLException {
+        long version=current.version()+1;
+        execute(c,"UPDATE service_config_version SET active=0 WHERE service_id=? AND active=1",SERVICE);
+        execute(c,"""
+            INSERT INTO service_config_version
+            (service_id,version,provider,endpoint,model_name,credential_ref,credential_version,active)
+            VALUES(?,?,?,?,?,?,?,1)
+            """,SERVICE,version,next.provider(),next.endpoint(),next.model(),next.ref(),next.keyVersion());
+        execute(c,"INSERT INTO model_profile_snapshot VALUES(?,?,?)",SERVICE,version,id);
+        if (pending != null) finish(c,pending.id(),"NOT_SENT");
+    }
+    private void resetProbe(boolean disable) {
+        pending=null;
+        if (disable) { enabled=false; cancelSocket(); }
+    }
+    private Map<String,Object> activate(JsonNode input) throws SQLException {
+        var id=str(input,"profileId");
+        if (!validProfile(id)) return error("INVALID_MODEL_CONFIG");
+        boolean[] selected={false};
+        String failure=db.write((c,now) -> {
+            var current=active(c);
+            var target=profile(c,id);
+            if (current.version()!=number(input,"configVersion") || target==null
+                    || target.revision()!=number(input,"profileRevision")) return "STALE_CONFIG";
+            if (!practiceSupported(target.config()) || target.config().ref()==null) return "PRACTICE_PROFILE_UNAVAILABLE";
+            if (id.equals(snapshotProfile(c,current.version()))) return null;
+            publish(c,current,id,target.config());
+            revoke(c,current);
+            selected[0]=true;
+            return null;
+        });
+        if (failure!=null) return error(failure);
+        if (selected[0]) resetProbe(true);
+        return profiles();
     }
 
     private Map<String, Object> setEnabled(JsonNode input) throws SQLException {
@@ -260,7 +374,9 @@ public final class ModelSettings {
         return view();
     }
 
-    private Map<String, Object> view() throws SQLException {
+    private Map<String, Object> view() throws SQLException { return view(null); }
+
+    private Map<String, Object> view(String profileId) throws SQLException {
         if (pending != null && (db.now() >= pending.expires() || System.nanoTime() >= pending.deadline())) {
             db.write((connection, now) -> {
                 finish(connection, pending.id(), "NOT_SENT");
@@ -269,11 +385,19 @@ public final class ModelSettings {
             pending = null;
         }
         try (var connection = db.connect()) {
-            var config = active(connection);
+            var activeConfig = active(connection);
+            var activeId = snapshotProfile(connection,activeConfig.version());
+            var id = profileId == null ? activeId : profileId;
+            var profile = id == null ? null : profile(connection,id);
+            if (profileId != null && profile == null) return error("STALE_CONFIG");
+            boolean isActive = profileId == null || profileId.equals(activeId);
+            var config = isActive ? activeConfig : profile.config();
             Map<String, Object> result = new HashMap<>(Map.of("configVersion", config.version(),
                     "credentialVersion", config.keyVersion(), "credentialRef", ref(config),
                     "provider", config.provider(), "endpoint", config.endpoint(), "model", config.model(),
-                    "enabled", enabled));
+                    "enabled", isActive && enabled));
+            if (profile != null) result.putAll(profileFields(profile,isActive));
+            result.put("retainedCredentials",retainedCredentials(connection));
             try (var sql = connection.prepareStatement("""
                     SELECT state,reserved_at FROM external_dispatch WHERE service_id=? AND purpose=?
                        AND config_version=? ORDER BY rowid DESC LIMIT 1
@@ -292,13 +416,15 @@ public final class ModelSettings {
                     SELECT d.dispatch_id,d.state,d.config_version,d.reserved_at,c.endpoint
                     FROM external_dispatch d JOIN service_config_version c
                       ON c.service_id=d.service_id AND c.version=d.config_version
-                    WHERE d.service_id=? AND d.purpose=? AND d.config_version<>?
+                    LEFT JOIN model_profile_snapshot s ON s.service_id=d.service_id AND s.config_version=d.config_version
+                    WHERE d.service_id=? AND d.purpose=? AND d.config_version<>? AND s.profile_id IS ?
                     ORDER BY CASE WHEN d.state IN ('DISPATCHING','UNKNOWN') THEN 0 ELSE 1 END,
                              d.rowid DESC LIMIT 5
                     """)) {
                 sql.setString(1, SERVICE);
                 sql.setString(2, PURPOSE);
                 sql.setLong(3, config.version());
+                sql.setString(4,id);
                 var rows = new java.util.ArrayList<Map<String, Object>>();
                 try (var cursor = sql.executeQuery()) {
                     while (cursor.next()) rows.add(publicReceipt(cursor));

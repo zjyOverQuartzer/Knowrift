@@ -21,6 +21,9 @@ type Result<T> = std::result::Result<T, &'static str>;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Save {
     config_version: u64,
+    profile_id: Option<String>,
+    profile_revision: Option<u64>,
+    name: Option<String>,
     provider: String,
     endpoint: String,
     model: String,
@@ -53,6 +56,9 @@ pub struct Practice {
 pub enum Operation {
     Practice(Practice),
     Read,
+    Profiles,
+    Profile(String),
+    Activate { profile_id: String, profile_revision: u64, config_version: u64 },
     Save(Save),
     Enable {
         config_version: u64,
@@ -95,6 +101,18 @@ pub fn execute(child: &mut Child, instance: &str, root: &Path, op: Operation) ->
             request(child, instance, command)
         }
         Operation::Read => read_view(child, instance, &dir, json!({"op":"read"})),
+        Operation::Profiles => read_view(child, instance, &dir, json!({"op":"list"})),
+        Operation::Profile(id) => read_view(child, instance, &dir, json!({"op":"profile","profileId":id})),
+        Operation::Activate { profile_id, profile_revision, config_version } => {
+            let target = request(child, instance, json!({"op":"profile","profileId":profile_id}))?;
+            if target["practiceSupported"] != true { return Err("PRACTICE_PROFILE_UNAVAILABLE"); }
+            if target["profileRevision"] != profile_revision { return Err("STALE_CONFIG"); }
+            let reference = target["credentialRef"].as_str().filter(|s| !s.is_empty()).ok_or("CREDENTIAL_UNAVAILABLE")?;
+            let mut credential = load_credential(&dir, reference)?;
+            clear_string(&mut credential);
+            read_view(child,instance,&dir,json!({"op":"activate","profileId":profile_id,
+                "profileRevision":profile_revision,"configVersion":config_version}))
+        }
         Operation::Enable {
             config_version,
             enabled,
@@ -113,16 +131,18 @@ pub fn execute(child: &mut Child, instance: &str, root: &Path, op: Operation) ->
             };
             clear_string(&mut key);
             let reference = prepared?;
-            read_view(
-                child,
-                instance,
-                &dir,
-                json!({
-                    "op":"save","configVersion":change.config_version,"provider":change.provider.trim(),
-                    "endpoint":change.endpoint.trim(),"model":change.model.trim(),"keyAction":change.key_action,
-                    "credentialRef":reference
-                }),
-            )
+            let mut command = json!({
+                "op":"save","configVersion":change.config_version,"provider":change.provider.trim(),
+                "endpoint":change.endpoint.trim(),"model":change.model.trim(),"keyAction":change.key_action,
+                "credentialRef":reference
+            });
+            if let Some(profile_id) = change.profile_id {
+                command["profileId"] = json!(profile_id);
+                command["profileRevision"] = json!(change.profile_revision);
+                command["name"] = json!(change.name);
+            }
+            // Failed/ambiguous updates leave cleanup to the next authoritative read.
+            read_view(child,instance,&dir,command)
         }
         Operation::Receipt {
             config_version,
@@ -186,14 +206,14 @@ pub fn execute(child: &mut Child, instance: &str, root: &Path, op: Operation) ->
 fn read_view(child: &mut Child, instance: &str, dir: &Path, command: Value) -> Result<Value> {
     let mut result = request(child, instance, command)?;
     let data = result.as_object_mut().ok_or("MODEL_PIPE_FAILED")?;
-    let reference = data.remove("credentialRef").ok_or("MODEL_PIPE_FAILED")?;
-    let reference = reference.as_str().ok_or("MODEL_PIPE_FAILED")?;
-    data.remove("credentialVersion");
-    data.insert("keyConfigured".into(), Value::Bool(!reference.is_empty()));
-    if !reference.is_empty()
-        && (!valid_ref(reference) || !dir.join(format!("{reference}.dpapi")).is_file())
-    {
-        data.insert("credentialProblem".into(), json!("CREDENTIAL_UNAVAILABLE"));
+    let retained = data.remove("retainedCredentials").ok_or("MODEL_PIPE_FAILED")?;
+    let retained = retained.as_array().ok_or("MODEL_PIPE_FAILED")?;
+    if let Some(profiles) = data.get_mut("profiles") {
+        for profile in profiles.as_array_mut().ok_or("MODEL_PIPE_FAILED")? {
+            redact_profile(profile.as_object_mut().ok_or("MODEL_PIPE_FAILED")?, dir)?;
+        }
+    } else {
+        redact_profile(data,dir)?;
     }
     let cleanup_pending = match fs::read_dir(dir) {
         Ok(entries) => entries
@@ -203,7 +223,8 @@ fn read_view(child: &mut Child, instance: &str, dir: &Path, command: Value) -> R
                 let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".dpapi")) else {
                     return pending;
                 };
-                (valid_ref(id) && id != reference && fs::remove_file(entry.path()).is_err())
+                (valid_ref(id) && !retained.iter().any(|value| value.as_str() == Some(id))
+                    && fs::remove_file(entry.path()).is_err())
                     || pending
             }),
         Err(error) => error.kind() != std::io::ErrorKind::NotFound,
@@ -212,6 +233,19 @@ fn read_view(child: &mut Child, instance: &str, dir: &Path, command: Value) -> R
         data.insert("cleanupPending".into(), Value::Bool(true));
     }
     Ok(result)
+}
+
+fn redact_profile(data: &mut serde_json::Map<String, Value>, dir: &Path) -> Result<()> {
+    let reference = data.remove("credentialRef").ok_or("MODEL_PIPE_FAILED")?;
+    let reference = reference.as_str().ok_or("MODEL_PIPE_FAILED")?;
+    data.remove("credentialVersion");
+    data.insert("keyConfigured".into(), Value::Bool(!reference.is_empty()));
+    if !reference.is_empty()
+        && (!valid_ref(reference) || !dir.join(format!("{reference}.dpapi")).is_file())
+    {
+        data.insert("credentialProblem".into(), json!("CREDENTIAL_UNAVAILABLE"));
+    }
+    Ok(())
 }
 
 fn request(child: &mut Child, instance: &str, command: Value) -> Result<Value> {
@@ -224,6 +258,13 @@ fn request(child: &mut Child, instance: &str, command: Value) -> Result<Value> {
         Some("STALE_CONFIG") => Err("STALE_CONFIG"),
         Some("BUDGET_EXHAUSTED") => Err("BUDGET_EXHAUSTED"),
         Some("PRACTICE_FAILED") => Err("PRACTICE_FAILED"),
+        Some("MODEL_AUTH_REJECTED") => Err("MODEL_AUTH_REJECTED"),
+        Some("MODEL_BALANCE_INSUFFICIENT") => Err("MODEL_BALANCE_INSUFFICIENT"),
+        Some("MODEL_REQUEST_REJECTED") => Err("MODEL_REQUEST_REJECTED"),
+        Some("MODEL_RATE_LIMITED") => Err("MODEL_RATE_LIMITED"),
+        Some("MODEL_TIMEOUT") => Err("MODEL_TIMEOUT"),
+        Some("MODEL_CONNECTION_FAILED") => Err("MODEL_CONNECTION_FAILED"),
+        Some("MODEL_RESPONSE_INVALID") => Err("MODEL_RESPONSE_INVALID"),
         Some("CREDENTIAL_ACTION_REQUIRED") => Err("CREDENTIAL_ACTION_REQUIRED"),
         Some("PROBE_RECEIPT_NOT_FOUND") => Err("PROBE_RECEIPT_NOT_FOUND"),
         Some("OUTBOUND_DISABLED") => Err("OUTBOUND_DISABLED"),

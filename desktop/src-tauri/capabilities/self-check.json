@@ -29,6 +29,6 @@
     "allow-answer-receipt",
     "allow-pending-answer",
     "allow-pause-check-clock",
-    "allow-live-practice", "allow-read-model-settings", "allow-save-model-settings", "allow-enable-model-probe", "allow-test-model-connection", "allow-read-model-probe-receipt"
+    "allow-live-practice", "allow-read-model-settings", "allow-manage-model-profiles", "allow-save-model-settings", "allow-enable-model-probe", "allow-test-model-connection", "allow-read-model-probe-receipt"
   ]
 }

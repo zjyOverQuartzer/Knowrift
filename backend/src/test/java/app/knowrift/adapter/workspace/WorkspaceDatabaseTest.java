@@ -26,8 +26,8 @@ class WorkspaceDatabaseTest {
             for (var connection : new java.sql.Connection[]{first, second}) {
                 assertEquals(1, integer(connection, "PRAGMA foreign_keys"));
                 assertEquals(1, integer(connection, "PRAGMA recursive_triggers"));
-                assertEquals(2, integer(connection, "PRAGMA user_version"));
-                assertEquals(57, integer(connection, "SELECT count(*) FROM sqlite_schema WHERE type='table'"));
+                assertEquals(3, integer(connection, "PRAGMA user_version"));
+                assertEquals(59, integer(connection, "SELECT count(*) FROM sqlite_schema WHERE type='table'"));
                 assertEquals(27, integer(connection, "SELECT count(*) FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL"));
                 assertEquals(155, integer(connection, "SELECT count(*) FROM sqlite_schema WHERE type='trigger'"));
             }
@@ -73,7 +73,7 @@ class WorkspaceDatabaseTest {
         }
         var database = WorkspaceDatabase.open(target);
         try (var connection = database.connect()) {
-            assertEquals(2, integer(connection, "PRAGMA user_version"));
+            assertEquals(3, integer(connection, "PRAGMA user_version"));
             assertEquals(1, integer(connection, "SELECT count(*) FROM session WHERE sid='legacy-session' AND topic='旧主题'"));
             assertEquals(1, integer(connection, "SELECT count(*) FROM material_project_scope_current WHERE project_id='legacy' AND scope_version=0"));
         }

@@ -148,6 +148,25 @@ pub async fn read_model_settings(state: tauri::State<'_, Workspace>) -> Result<V
 }
 
 #[tauri::command]
+pub async fn manage_model_profiles(
+    state: tauri::State<'_, Workspace>,
+    action: String,
+    profile_id: Option<String>,
+    profile_revision: Option<u64>,
+    config_version: Option<u64>,
+) -> Result<Value, String> {
+    let operation = match (action.as_str(), profile_id, profile_revision, config_version) {
+        ("list", None, None, None) => Operation::Profiles,
+        ("read", Some(id), None, None) => Operation::Profile(id),
+        ("activate", Some(profile_id), Some(profile_revision), Some(config_version)) =>
+            Operation::Activate { profile_id, profile_revision, config_version },
+        _ => return Err("INVALID_SETTINGS_REQUEST".into()),
+    };
+    let send = state.model_settings_sender();
+    run_material(move || send(operation)).await
+}
+
+#[tauri::command]
 pub async fn save_model_settings(
     state: tauri::State<'_, Workspace>,
     change: Save,
@@ -260,6 +279,7 @@ mod tests {
                 "allow-pause-check-clock",
                 "allow-live-practice",
                 "allow-read-model-settings",
+                "allow-manage-model-profiles",
                 "allow-save-model-settings",
                 "allow-enable-model-probe",
                 "allow-test-model-connection",

@@ -33,6 +33,7 @@ fn main() {
         "restore_session_draft",
         "continue_session",
         "read_session_operation_receipt",
+        "manage_model_profiles",
         "read_model_settings",
         "live_practice",
         "save_model_settings",

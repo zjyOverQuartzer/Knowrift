@@ -15,7 +15,7 @@ import java.util.List;
 
 public final class WorkspaceDatabase {
     private static final int APPLICATION_ID = 0x4b4e5246;
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private final Path directory;
     private static final int PAGE_SIZE = 100;
     private final String jdbcUrl;
@@ -102,12 +102,16 @@ public final class WorkspaceDatabase {
     private synchronized void initialize(CommitCheckpoint migrationCheckpoint) throws SQLException, IOException {
         var v1 = ddl("/db/V1__workspace.sql");
         var v2 = ddl("/db/V2__workspace_materials.sql");
+        var v3 = ddl("/db/V3__model_profiles.sql");
         List<SchemaObject> baseline;
+        List<SchemaObject> versionTwo;
         List<SchemaObject> expected;
         try (var reference = connect("jdbc:sqlite::memory:")) {
             apply(reference, v1);
             baseline = schema(reference);
             apply(reference, v2);
+            versionTwo = schema(reference);
+            apply(reference, v3);
             expected = schema(reference);
         }
         try (var connection = connect()) {
@@ -125,10 +129,13 @@ public final class WorkspaceDatabase {
                         }
                     } else if (id == APPLICATION_ID && version == 1) {
                         verify(connection, baseline);
+                    } else if (id == APPLICATION_ID && version == 2) {
+                        verify(connection, versionTwo);
                     } else {
                         throw new SQLException("Unsupported workspace database version");
                     }
-                    apply(connection, v2);
+                    if (version < 2) apply(connection, v2);
+                    apply(connection, v3);
                     try (var sql = connection.createStatement()) {
                         sql.execute("PRAGMA user_version = " + VERSION);
                     }

@@ -61,6 +61,7 @@ pub fn run() {
             commands::answer_receipt,
             commands::pending_answer,
             commands::pause_check_clock,
+            commands::manage_model_profiles,
             commands::read_model_settings,
             commands::live_practice,
             commands::save_model_settings,
