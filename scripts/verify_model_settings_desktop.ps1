@@ -1,10 +1,11 @@
 
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$BuildDirectory, [Parameter(Mandatory)][string]$EvidenceDirectory)
+param([Parameter(Mandatory)][string]$BuildDirectory, [Parameter(Mandatory)][string]$EvidenceDirectory, [switch]$LegacySingleSettings)
 $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'Stop'
+$ProfileList = !$LegacySingleSettings
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing,System.Windows.Forms
-Add-Type -Namespace Knowrift -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int command); [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);'
+Add-Type -Namespace Knowrift -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int command); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags); [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);'
 $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 foreach ($file in 'knowrift.exe','knowrift-core.jar','dev-java.txt') {
     if (!(Test-Path -LiteralPath (Join-Path $build $file) -PathType Leaf)) { throw "Missing $file" }
@@ -49,7 +50,16 @@ function Invoke-TestButton ([string]$Name) {
         $candidate = Find-TestControl $Name 'ControlType.Button'
         if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
     } $Name
-    $element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $pattern = $null
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Invoke()
+    } elseif ($element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        if ($pattern.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) { $pattern.Expand() }
+        else { $pattern.Collapse() }
+    } elseif ($element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Toggle()
+    } else { throw "No supported automation pattern for $Name" }
+
 }
 function Confirm-TestCost {
     $checkbox = Wait-TestControl { Find-TestControl '*我确认此接收方的本次测试零费用*' 'ControlType.CheckBox' } '零费用确认'
@@ -63,9 +73,15 @@ function Set-TestText ([string]$Name, [string]$Text) {
 }
 function Set-TestSecret ([string]$Secret) {
     $select = Wait-TestControl { Find-TestControl 'API Key 操作*' 'ControlType.ComboBox' } '密钥操作'
-    $select.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    $option = Wait-TestControl { Find-TestControl '输入新密钥' } '输入新密钥'
-    $option.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    if ($ProfileList) {
+        [void][Knowrift.Window]::SetForegroundWindow($script:app.MainWindowHandle)
+        $select.SetFocus()
+        [Windows.Forms.SendKeys]::SendWait('{HOME}{DOWN}{ENTER}')
+    } else {
+        $select.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        $option = Wait-TestControl { Find-TestControl '输入新密钥' } '输入新密钥'
+        $option.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    }
     $password = Wait-TestControl { Find-TestControl '新的 API Key*' 'ControlType.Edit' } '新的 API Key'
     if (!$password.Current.IsPassword) { throw 'Credential input is not masked' }
     $password.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Secret)
@@ -110,6 +126,79 @@ function Set-TestExpected ([string]$Secret) {
 
 try {
     $env:KNOWRIFT_DEV_WORKSPACE = $workspace
+    if ($ProfileList) {
+        Start-TestDesktop
+        $null = Wait-TestControl { Find-TestControl '还没有 API 配置' } 'empty API list'
+        if (Find-TestControl '服务商*' 'ControlType.Edit') { throw 'Edit form shown on list' }
+        foreach ($entry in @(@('主配置',$first), @('备用配置',$second), @('其他接口',''))) {
+            Invoke-TestButton '新增 API'
+            Set-TestText '配置名称*' $entry[0]
+            if ($entry[1]) {
+                Set-TestText '服务商*' 'DeepSeek'
+                Set-TestText 'Base URL*' 'https://api.deepseek.com'
+                Set-TestText '模型*' 'deepseek-flash'
+                Set-TestSecret $entry[1]
+            } else {
+                Set-TestText '服务商*' 'Other'
+                Set-TestText 'Base URL*' 'https://example.invalid'
+                Set-TestText '模型*' 'other'
+            }
+            Invoke-TestButton '保存模型设置'
+            $null = Wait-TestControl { Find-TestControl "编辑 · $($entry[0])" 'ControlType.Button' } "saved $($entry[0])"
+        }
+        if (Find-TestControl '*当前使用*') { throw 'Creating a profile automatically activated it' }
+        if (Find-TestControl '设为当前 · 其他接口') { throw 'Unsupported API could be selected' }
+        $null = Wait-TestControl { Find-TestControl '*暂不支持真实练习*' } 'unsupported profile label'
+        Invoke-TestButton '设为当前 · 主配置'
+        $null = Wait-TestControl { Find-TestControl '*当前使用*' } 'selected status'
+        Save-TestImage '01-model-list.png'
+        Invoke-TestButton '编辑 · 主配置'
+        $null = Wait-TestControl { Find-TestControl '服务商*' 'ControlType.Edit' } 'edit form'
+        $null = Wait-TestControl { Find-TestControl '主动连接测试' } 'explicit probe section'
+        Save-TestImage '02-model-edit.png'
+        Invoke-TestButton '返回列表'
+        $null = Wait-TestControl {
+            $button = Find-TestControl '编辑 · 主配置' 'ControlType.Button'
+            if ($button -and $button.Current.HasKeyboardFocus) { $button }
+        } 'focus restored to the edited row'
+        [void][Knowrift.Window]::ShowWindow($script:app.MainWindowHandle,9)
+        [void][Knowrift.Window]::SetWindowPos($script:app.MainWindowHandle,[IntPtr]::Zero,80,80,780,700,4)
+        Start-Sleep -Milliseconds 500
+        Save-TestImage '03-model-list-narrow.png'
+        [void][Knowrift.Window]::ShowWindow($script:app.MainWindowHandle,3)
+        Invoke-TestButton '编辑 · 备用配置'
+        Set-TestText '配置名称*' '临时修改'
+        Invoke-TestButton '返回列表'
+        $dialog = Wait-TestControl { Find-TestControl '*放弃未保存的修改*' } 'discard confirmation'
+        $dialogOk = Wait-TestControl {
+            Find-TestControl '确定' 'ControlType.Button'
+            if (!(Find-TestControl '确定' 'ControlType.Button')) { Find-TestControl 'OK' 'ControlType.Button' }
+        } 'discard action'
+        $dialogOk.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Invoke-TestButton '编辑 · 备用配置'
+        $original = Wait-TestControl { Find-TestControl '配置名称*' 'ControlType.Edit' } 'discarded field'
+        if ($original.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne '备用配置') {
+            throw 'Discarded draft was persisted'
+        }
+        Set-TestText '配置名称*' '备用改名'
+        Invoke-TestButton '保存模型设置'
+        Invoke-TestButton '设为当前 · 备用改名'
+        $null = Wait-TestControl { Find-TestControl '设为当前 · 主配置' 'ControlType.Button' } 'switched status'
+        $blobs = @(Get-TestBlobs)
+        if ($blobs.Count -ne 2) { throw 'Inactive credential was removed' }
+        Stop-TestDesktop
+        Start-TestDesktop
+        $null = Wait-TestControl { Find-TestControl '设为当前 · 主配置' 'ControlType.Button' } 'persisted active selection'
+        if (Find-TestControl '设为当前 · 备用改名' 'ControlType.Button') { throw 'Active selection did not persist' }
+        Invoke-TestButton '设为当前 · 主配置'
+        $null = Wait-TestControl { Find-TestControl '设为当前 · 备用改名' 'ControlType.Button' } 'inactive key can be decrypted again'
+        if (@(Get-TestBlobs).Count -ne 2) { throw 'Protected credentials did not persist' }
+        Stop-TestDesktop
+        $result.checks += 'List first, three independently saved configurations, unsupported configuration blocked, in-form edit, explicit switching, restart and both protected keys retained.'
+        $result.status = 'PASS'
+        Write-Output "PASS model profile list $root"
+        return
+    }
     $receiver = Join-Path $PSScriptRoot 'verify_model_settings.py'
     $listener = Start-Process -FilePath 'py.exe' -ArgumentList @('-3.12','-B','-X','utf8',('"' + $receiver + '"'),
         'receive',('"' + $root + '"')) -WindowStyle Hidden -PassThru
@@ -211,6 +300,14 @@ try {
 } catch {
     $result.status = 'FAIL'
     $result.failure = $_.Exception.Message
+    if ($ProfileList -and $script:app -and !$script:app.HasExited) {
+        try { Save-TestImage 'failure.png' } catch {}
+        try {
+            (Get-TestWindow).FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
+              ForEach-Object { "$($_.Current.ControlType.ProgrammaticName) $($_.Current.Name)" } |
+              Set-Content -LiteralPath (Join-Path $root 'failure-uia.txt') -Encoding UTF8
+        } catch {}
+    }
     throw
 } finally {
     if ($script:app -and !$script:app.HasExited) { [void]$script:app.CloseMainWindow(); [void]$script:app.WaitForExit(15000) }

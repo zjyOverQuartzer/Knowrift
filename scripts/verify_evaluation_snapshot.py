@@ -103,7 +103,7 @@ def read_counts(database):
         return {"counts": {
             table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
             for table in ("answer", "answer_receipt", "attempt", "retry_receipt",
-                          "evaluation", "adoption", "advancement")
+                          "evaluation", "adoption", "advancement", "savepoint_record", "op_receipt")
         }}
 
 

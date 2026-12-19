@@ -104,6 +104,43 @@ $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetV
 $null = Wait-KnowriftUi { (Read-KnowriftCheck).text -eq $text } 'persisted text'
 $result.typed = Read-KnowriftCheck
 Save-KnowriftScreen '02-typed.png'
+if ($VerifyEvidenceDuringPractice) {
+    $hwnd = $script:app.MainWindowHandle
+    [void][KnowriftPickerAutomation]::ShowWindow($hwnd, 9)
+    if (![KnowriftPickerAutomation]::SetWindowPos($hwnd,[IntPtr]::Zero,0,0,850,670,0x14)) {
+        throw 'Unable to resize Knowrift for the compact evidence check'
+    }
+    $null = Wait-KnowriftUi { !(Find-KnowriftButton '关闭学习洞察') } 'insights collapsed after resizing'
+    Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '学习洞察' } 'open insights drawer')
+    Invoke-KnowriftButton (Wait-KnowriftUi {
+        Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+            $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
+            $_.Current.Name -like '查看资料主题依据 · *'
+        } | Select-Object -First 1
+    } 'select graph topic during practice')
+    Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '打开资料原文' } 'open evidence during practice')
+    $null = Wait-KnowriftUi { Find-KnowriftButton '关闭原文' } 'central evidence reader'
+    if (Find-KnowriftAnswer) { throw 'Practice editor should be hidden during preview' }
+    Save-KnowriftScreen '03-practice-evidence.png'
+    Invoke-KnowriftButton (Find-KnowriftButton '关闭原文')
+    $null = Wait-KnowriftUi {
+        $source = Find-KnowriftButton '打开资料原文'
+        if ($source -and $source.Current.HasKeyboardFocus) { $source }
+    } 'restore the previous source inside the drawer'
+    Save-KnowriftScreen '04-return-to-insights.png'
+    Invoke-KnowriftButton (Find-KnowriftButton '关闭学习洞察')
+    $null = Wait-KnowriftUi { Test-KnowriftAnswer $text } 'same draft after viewing evidence'
+    $null = Wait-KnowriftUi { Find-KnowriftText '不同进程如何隔离各自的地址空间' } 'same question after viewing evidence'
+    if ((Read-KnowriftCheck).question -ne $result.typed.question) { throw 'Preview changed the active question' }
+    $field = Find-KnowriftAnswer
+    $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text + '，继续作答')
+    $null = Wait-KnowriftUi { (Read-KnowriftCheck).text -eq ($text + '，继续作答') } 'can continue typing after preview'
+    Save-KnowriftScreen '05-practice-draft-restored.png'
+    Stop-KnowriftDesktop
+    $result.steps += 'Opened evidence during practice in the compact window, restored the selected source and focus, and continued typing on the same question.'
+    $result.state = 'PASS'
+    return
+}
 if ($SubmitAnswer) {
     if ($EvaluationRun) {
         . (Join-Path $PSScriptRoot 'verify_evaluation_desktop.ps1')

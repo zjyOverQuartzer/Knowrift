@@ -6,9 +6,25 @@ param(
     [switch]$EvaluationRun,
     [switch]$SaveAndHistory,
     [switch]$VerifySummary,
+    [switch]$VerifyFileDetails,
+    [switch]$VerifyExternalDocuments,
+    [switch]$VerifyM3Closeout,
+    [switch]$VerifyMarkdownImages,
+    [switch]$VerifyEvidenceFormats,
     [switch]$VerifyWorkspace,
+    [switch]$VerifySidebar,
+    [switch]$VerifyDeepSeekSynthetic,
+    [switch]$VerifyLongPracticeFixture,
+    [switch]$VerifyLongPracticeApprovedSections,
+    [string]$ReplayApprovedLongRun,
+    [string]$ResumeSyntheticRun,
+    [switch]$VerifyCompletedSynthetic,
+    [string]$VerifyKnowledgeMap,
+    [switch]$VerifyEvidenceDuringPractice,
     [switch]$VerifyInsights,
+    [switch]$VerifyGraphRetest,
     [switch]$VerifyLocalFeedback,
+    [switch]$SaveAfterEvaluation,
     [switch]$VerifyHints,
     [switch]$VerifyHybrid,
     [switch]$ExpectKeywordOnly,
@@ -70,10 +86,12 @@ $originalFixture = $env:KNOWRIFT_DEV_CHECK_FIXTURE
 $originalFaults = $env:KNOWRIFT_DEV_ANSWER_FAULTS
 $originalEvaluationFaults = $env:KNOWRIFT_DEV_EVALUATION_FAULTS
 if ($VerifyHints) { $VerifyLocalFeedback = $true; $VerifySummary = $true; $SaveAndHistory = $true }
+if ($VerifyGraphRetest) { $VerifyLocalFeedback = $true; $EvaluationRun = $true }
+if ($SaveAfterEvaluation) { $EvaluationRun = $true; $VerifyLocalFeedback = $true }
 if ($SaveAndHistory) { $EvaluationRun = $true }
 if ($VerifySummary -and !$SaveAndHistory) { throw 'VerifySummary requires SaveAndHistory' }
 if ($EvaluationRun) { $SubmitAnswer = $true }
-if ($SubmitAnswer -or $EvaluationRun) { $DailyCheck = $true }
+if ($SubmitAnswer -or $EvaluationRun -or $VerifyEvidenceDuringPractice) { $DailyCheck = $true }
 if ($DailyCheck) {
     if ($SyntheticMarkdown) {
         Copy-Item -LiteralPath $SyntheticMarkdown -Destination $first
@@ -84,8 +102,35 @@ if ($DailyCheck) {
 $before = @(Get-FileHash -Algorithm SHA256 -LiteralPath $first,$second)
 $originalWorkspace = $env:KNOWRIFT_DEV_WORKSPACE
 $project = "合成资料验证 $run"
+if ($VerifySidebar) { $project = "侧栏长名称验证 $run " + ('学习资料' * 12) }
 $result = [ordered]@{ runId = $run; buildRunId = (Split-Path -Leaf $build); sample = 'synthetic'; steps = @() }
 $script:app = $null
+
+function Get-SyntheticBudget {
+    $rows = @(Get-Content -LiteralPath "$env:LOCALAPPDATA/KnowriftDemo/first-release-cny.jsonl" -Encoding utf8 |
+        ForEach-Object { ConvertFrom-Json $_ })
+    [long](($rows | Measure-Object -Property reservedMicroCny -Sum).Sum)
+}
+
+function Wait-SyntheticModel ([scriptblock]$Check, [string]$Label) {
+    Wait-KnowriftUi {
+        $failure = Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+            $_.Current.Name -match '拒绝鉴权|账户余额不足|DeepSeek 拒绝了|DeepSeek 限制|超时|无法连接 DeepSeek|未通过格式|未能应用|未能确认结果|本步没有完成|剩余预算不足'
+        } | Select-Object -First 1
+        if ($failure) { throw $failure.Current.Name }
+        & $Check
+    } $Label 145
+}
+
+function Set-SyntheticAnswer ([string]$Field, [string]$Answer) {
+    $input = Wait-KnowriftUi {
+        Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+            $_.Current.Name -eq $Field -and $_.Current.IsEnabled -and
+            $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit'
+        } | Select-Object -First 1
+    } $Field
+    $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Answer)
+}
 
 function Get-KnowriftElements ($Element) {
     if ($Element) {
@@ -191,6 +236,7 @@ function Select-KnowriftFile ([string]$File, [int]$Count) {
     if (![KnowriftPickerAutomation]::Submit([IntPtr]$dialog.Current.NativeWindowHandle, $File)) {
         throw 'Unable to submit the filename through native dialog controls'
     }
+    if ($Count -eq 0) { return }
     $null = Wait-KnowriftUi {
         (Find-KnowriftButton '选择学习资料（可多选）') -and (@(Get-KnowriftReadyMaterials).Count -eq $Count)
     } "publication of sample $Count"
@@ -203,7 +249,50 @@ function Confirm-KnowriftOriginal ([string]$Image) {
     Save-KnowriftScreen $Image
 }
 
+$originalLocalAppData = $env:LOCALAPPDATA
+$originalOfflineModelLog = $env:KNOWRIFT_OFFLINE_MODEL_LOG
 try {
+    if ($ReplayApprovedLongRun) {
+        if ($VerifyLongPracticeApprovedSections -or $VerifyDeepSeekSynthetic -or $DailyCheck -or $VerifyLongPracticeFixture) { throw 'Use an isolated read-only replay' }
+        . (Join-Path $PSScriptRoot 'verify_long_practice_desktop.ps1')
+        Initialize-KnowriftApprovedLongReplay
+    }
+    if ($VerifyLongPracticeApprovedSections) {
+        if ($VerifyDeepSeekSynthetic -or $DailyCheck -or $VerifyLongPracticeFixture) { throw 'Use an isolated approved-sections run' }
+        . (Join-Path $PSScriptRoot 'verify_long_practice_desktop.ps1')
+        Initialize-KnowriftApprovedLongSections
+    }
+    if ($VerifyLongPracticeFixture) {
+        if ($VerifyDeepSeekSynthetic -or $DailyCheck) { throw 'Offline model fixture requires its own isolated run' }
+        . (Join-Path $PSScriptRoot 'verify_long_practice_desktop.ps1')
+        Initialize-KnowriftLongFixture
+    }
+    if ($VerifyKnowledgeMap) {
+        if ($VerifyKnowledgeMap -notmatch '^\d{8}-\d{6}-\d{4}$') { throw 'Invalid synthetic run ID' }
+        $saved = Join-Path ([IO.Path]::GetTempPath()) "Knowrift-DeepSeekSynthetic-$VerifyKnowledgeMap"
+        $project = "合成资料验证 $VerifyKnowledgeMap"
+        $null = New-Item -ItemType Directory -Path $workspace
+        Copy-Item -LiteralPath (Join-Path $saved 'knowrift.sqlite3'),(Join-Path $saved 'materials') -Destination $workspace -Recurse
+        $result.reservedBeforeMicroCny = Get-SyntheticBudget
+    }
+    if ($VerifyDeepSeekSynthetic) {
+        if ($env:KNOWRIFT_APPROVED_BATCH -ne 'desktop-stack-queue-5cny') { throw 'Paid synthetic run requires explicit authorization' }
+        $result.reservedBeforeMicroCny = Get-SyntheticBudget
+        if (!$VerifyCompletedSynthetic -and $result.reservedBeforeMicroCny -gt 4600000) { throw 'Remaining shared budget is less than 0.40 CNY' }
+        if ($VerifyCompletedSynthetic -and !$ResumeSyntheticRun) { throw 'Completed run ID required' }
+        $workspace = Join-Path ([IO.Path]::GetTempPath()) "Knowrift-DeepSeekSynthetic-$run"
+        $sample = Join-Path $root '合成栈与队列.md'
+        [IO.File]::WriteAllText($sample, "# 栈`n`n栈按后进先出的顺序取出元素。`n`n# 队列`n`n普通队列按先进先出的顺序取出元素。`n", $utf8)
+        $snapshotScript = Join-Path $PSScriptRoot 'verify_deepseek_snapshot.py'
+        if ($ResumeSyntheticRun) {
+            if ($ResumeSyntheticRun -notmatch '^\d{8}-\d{6}-\d{4}$') { throw 'Invalid synthetic run ID' }
+            $workspace = Join-Path ([IO.Path]::GetTempPath()) "Knowrift-DeepSeekSynthetic-$ResumeSyntheticRun"
+            $project = "合成资料验证 $ResumeSyntheticRun"
+        } else {
+            python -X utf8 $snapshotScript seed $workspace
+            if ($LASTEXITCODE) { throw 'Could not seed isolated workspace' }
+        }
+    }
     $env:KNOWRIFT_DEV_WORKSPACE = $workspace
     if ($SyntheticMarkdown) { $result.sampleSha256 = $before[0].Hash }
     if ($DailyCheck) { $env:KNOWRIFT_DEV_CHECK_FIXTURE = '1' }
@@ -214,6 +303,41 @@ try {
     }
     Start-KnowriftDesktop
     $result.firstProcessId = $script:app.Id
+    if ($VerifyKnowledgeMap) {
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton $project } 'open verified synthetic project')
+        $null = Wait-KnowriftUi { Find-KnowriftText '已有知识点 2' } 'saved concept count'
+        $stack = Wait-KnowriftUi {
+            Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+                $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
+                $_.Current.Name -like '查看知识点依据 · *栈* · 已掌握'
+            } | Select-Object -First 1
+        } 'mastered stack concept'
+        $queue = Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+            $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
+            $_.Current.Name -like '查看知识点依据 · *队列* · 已掌握'
+        } | Select-Object -First 1
+        if (!$queue -or (Find-KnowriftText '已记录的先修关系')) { throw 'Incorrect graph nodes or inferred prerequisite' }
+        Save-KnowriftScreen '01-knowledge-map.png'
+        Invoke-KnowriftButton $stack
+        $null = Wait-KnowriftUi { Find-KnowriftText '栈 · 原文第 3 行' } 'stack citation line before opening source'
+        Save-KnowriftScreen '02-evidence-location.png'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '定位到原文第 3 行' } 'open graph evidence')
+        $null = Wait-KnowriftUi { Find-KnowriftText '栈按后进先出的顺序取出元素' } 'original excerpt'
+        $null = Wait-KnowriftUi { Find-KnowriftButton '关闭原文' } 'open original reader'
+        Save-KnowriftScreen '03-knowledge-map-source.png'
+        Invoke-KnowriftButton (Find-KnowriftButton '关闭原文')
+        $null = Wait-KnowriftUi {
+            $source = Find-KnowriftButton '定位到原文第 3 行'
+            if ($source -and $source.Current.HasKeyboardFocus -and (Find-KnowriftText '栈 · 原文第 3 行')) { $source }
+        } 'return to the same citation with focus'
+        Stop-KnowriftDesktop
+        $result.reservedAfterMicroCny = Get-SyntheticBudget
+        if ($result.reservedAfterMicroCny -ne $result.reservedBeforeMicroCny) { throw 'Unexpected budget change' }
+        $result.steps += 'Opened the graph from stored model data, verified two mastered concepts without inferred prerequisites, verified the stack source line in the side panel, and opened the source.'
+        $result.state = 'PASS'
+        return
+    }
+    if (!$ResumeSyntheticRun -and !$ReplayApprovedLongRun) {
     $inputField = Wait-KnowriftUi {
         Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
             $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and
@@ -223,6 +347,126 @@ try {
     if ($VerifySummary) { Save-KnowriftScreen '00-workspace.png' }
     $inputField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($project)
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '创建项目' } 'create project')
+    }
+    if ($ReplayApprovedLongRun) {
+        Test-KnowriftApprovedLongReplay
+        return
+    }
+    if ($VerifyLongPracticeApprovedSections) {
+        Test-KnowriftApprovedLongSections
+        return
+    }
+    if ($VerifyLongPracticeFixture) {
+        Test-KnowriftLongFixture
+        return
+    }
+    if ($VerifyDeepSeekSynthetic) {
+        if ($ResumeSyntheticRun) {
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton $project } 'open isolated project')
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '历史记录' } 'open isolated history')
+            if ($VerifyCompletedSynthetic) {
+                $null = Wait-KnowriftUi { Find-KnowriftText '复测正确 1/1 题' } 'persisted retest count'
+                Save-KnowriftScreen '07-history-retest.png'
+                $verified = python -X utf8 $snapshotScript verify $workspace $sample 3
+                if ($LASTEXITCODE) { throw 'Completed round evidence assertion failed' }
+                $result.steps += $verified | ConvertFrom-Json
+                Stop-KnowriftDesktop
+                if ((Get-SyntheticBudget) -ne $result.reservedBeforeMicroCny) { throw 'Unexpected budget change in read-only replay' }
+                $result.state = 'PASS'
+                return
+            }
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '继续此检验' } 'resume isolated practice')
+        } else {
+        Select-KnowriftFile $sample 0
+        $checkBox = Wait-KnowriftUi {
+            Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+                $_.Current.Name -like '合成栈与队列.md · *' -and $_.Current.IsEnabled -and
+                $_.Current.ControlType.ProgrammaticName -eq 'ControlType.CheckBox'
+            } | Select-Object -First 1
+        } 'synthetic material ready'
+        $checkBox.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存资料范围' } 'save synthetic scope')
+        $null = Wait-KnowriftUi { Find-KnowriftText '范围版本 1 · 已选 1 份资料' } 'saved scope'
+        $radio = Wait-KnowriftUi {
+            Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+                $_.Current.Name -like '*DeepSeek 练习*' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.RadioButton'
+            } | Select-Object -First 1
+        } 'DeepSeek mode'
+        $radio.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '开始日常检验' } 'start DeepSeek practice')
+        }
+        foreach ($ordinal in 1,2,3) {
+            if ($ordinal -eq 3) {
+                $details = Wait-KnowriftUi { Find-KnowriftButton '主动复测' } 'retest disclosure'
+                Invoke-KnowriftButton $details
+                Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '确认开始复测' } 'generate retest')
+                $null = Wait-SyntheticModel { Find-KnowriftText '复测回答' } 'retest question'
+                Save-KnowriftScreen '05-retest-question.png'
+                Set-SyntheticAnswer '复测回答' '普通队列先加入的元素会先取出，符合先进先出。'
+                Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '确认提交复测' } 'evaluate retest')
+                $null = Wait-SyntheticModel { Find-KnowriftText '复测评价 ·' } 'retest evaluation'
+            } else {
+                if (!$ResumeSyntheticRun -or $ordinal -ne 1) {
+                    Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '确认发送原文并出题' } 'generate question')
+                }
+                $null = Wait-SyntheticModel { Find-KnowriftText '练习回答' } 'live question'
+                Save-KnowriftScreen "0$($ordinal * 2 - 1)-question.png"
+                $answer = if ($ordinal -eq 1) { '栈中最后放入的元素最先取出，符合后进先出。' }
+                          else { '普通队列中最先进入的元素最先取出，符合先进先出。' }
+                Set-SyntheticAnswer '练习回答' $answer
+                Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '确认发送回答并评价' } 'evaluate answer')
+                $null = Wait-SyntheticModel { Find-KnowriftText '首答原判 ·' } 'live evaluation'
+            }
+            Save-KnowriftScreen "0$($ordinal * 2)-evaluation.png"
+            $verified = python -X utf8 $snapshotScript verify $workspace $sample $ordinal
+            if ($LASTEXITCODE) { throw "Database evidence assertion failed at checkpoint $ordinal" }
+            $result.steps += $verified | ConvertFrom-Json
+            if ($ordinal -eq 1) {
+                Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存并退出' } 'save first answer')
+                Stop-KnowriftDesktop
+                Start-KnowriftDesktop
+                Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton $project } 'open saved project')
+                Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '历史记录' } 'open practice history')
+                Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '继续此检验' } 'continue from history')
+                $next = Find-KnowriftButton '下一题'
+                if ($next) { Invoke-KnowriftButton $next }
+            }
+        }
+        Stop-KnowriftDesktop
+        $result.state = 'PASS'
+        return
+    }
+    if ($VerifySidebar) {
+        $null = Wait-KnowriftUi { Find-KnowriftButton '选择学习资料（可多选）' } 'project page'
+        Save-KnowriftScreen '01-sidebar-project.png'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '打开模型设置' } 'model settings')
+        $null = Wait-KnowriftUi { Find-KnowriftButton '新增 API' } 'model list'
+        Save-KnowriftScreen '02-sidebar-settings.png'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '返回工作区' } 'return to project')
+        $new = Wait-KnowriftUi { Find-KnowriftButton '新建项目' } 'new project'
+        [void][KnowriftPickerAutomation]::SetForegroundWindow($script:app.MainWindowHandle)
+        $new.SetFocus()
+        Save-KnowriftScreen '03-sidebar-focus.png'
+        Invoke-KnowriftButton $new
+        $null = Wait-KnowriftUi {
+            Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+                $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and
+                $_.Current.Name -eq '项目名称' -and $_.Current.HasKeyboardFocus
+            } | Select-Object -First 1
+        } 'new project name focus'
+        Save-KnowriftScreen '04-sidebar-home.png'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton $project } 'reopen long name project')
+        $null = Wait-KnowriftUi { Find-KnowriftButton '选择学习资料（可多选）' } 'reopened project'
+        [void][KnowriftPickerAutomation]::ShowWindow($script:app.MainWindowHandle,9)
+        [void][KnowriftPickerAutomation]::SetWindowPos($script:app.MainWindowHandle,[IntPtr]::Zero,80,80,680,750,4)
+        Start-Sleep -Milliseconds 550
+        Save-KnowriftScreen '05-sidebar-narrow.png'
+        Stop-KnowriftDesktop
+        $result.steps += 'Opened a long name project and model settings, returned, invoked New Project and verified input focus, reopened the project, and captured a narrow window.'
+        $result.state = 'PASS'
+        Write-Output "PASS sidebar desktop evidence $root"
+        return
+    }
     if ($VerifyWorkspace) {
         $null = Wait-KnowriftUi { Find-KnowriftButton '选择学习资料（可多选）' } 'open project'
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '收起侧栏' } 'collapse sidebar')
@@ -243,14 +487,112 @@ try {
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton $project } 'reopen project')
         $result.steps += 'Collapsed and expanded sidebar, cleared empty search, switched list and grid, reopened project.'
     }
+    if ($VerifyEvidenceFormats) {
+        foreach ($name in 'D02.pdf','D04.docx') {
+            Select-KnowriftFile (Join-Path $build $name) 0
+            $check = Wait-KnowriftUi {
+                Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+                    $_.Current.Name -like "$name · *" -and $_.Current.IsEnabled -and
+                    $_.Current.ControlType.ProgrammaticName -eq 'ControlType.CheckBox'
+                } | Select-Object -First 1
+            } "parsed fixture $name" 240
+            $check.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        }
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存资料范围' } 'save document scope')
+        foreach ($name in 'D02.pdf','D04.docx') {
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '知识图谱' } 'open graph')
+            Invoke-KnowriftButton (Wait-KnowriftUi {
+                $group = Get-KnowriftElements (Get-KnowriftWindow) | Where-Object { $_.Current.Name -eq "$name 的知识点" } | Select-Object -First 1
+                if ($group) {
+                    Get-KnowriftElements $group | Where-Object {
+                        $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
+                        $_.Current.Name -like '查看资料主题依据 · *'
+                    } | Select-Object -First 1
+                }
+            } "evidence from graph document $name")
+            if ($name -eq 'D02.pdf') {
+                Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '查看第 1 页' } 'PDF page action')
+                $null = Wait-KnowriftUi { Find-KnowriftText 'PDF 第 1 页预览' } 'rendered PDF page image'
+            } else {
+                $null = Wait-KnowriftUi { Find-KnowriftText '解析文本第' } 'Word parsed line locator'
+                Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '查看解析文本' } 'read Word evidence')
+                $start = Get-Date
+                Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '打开 Word 原件' } 'open Word original')
+                $null = Wait-KnowriftUi { Find-KnowriftText '已交给 Windows 默认应用打开。' } 'Word handoff'
+                $copy = Get-ChildItem "$env:TEMP/Knowrift-*/Knowrift-$name" | Where-Object { $_.CreationTime -ge $start } | Select-Object -First 1
+                if (!$copy -or (Get-FileHash $copy.FullName).Hash -ne (Get-FileHash (Join-Path $build $name)).Hash) { throw 'Word source hash mismatch' }
+            }
+            Save-KnowriftScreen "$name-evidence.png"
+            Invoke-KnowriftButton (Find-KnowriftButton '关闭原文')
+        }
+        Stop-KnowriftDesktop
+        $result.steps += 'Rendered the recorded PDF page inside the center pane and checked Word parsed lines and the hash of the source handed to Windows.'
+        $result.state = 'PASS'
+        return
+    }
+    if ($VerifyMarkdownImages) {
+        . (Join-Path $PSScriptRoot 'verify_markdown_images_desktop.ps1')
+        return
+    }
+    if ($VerifyM3Closeout) {
+        . (Join-Path $PSScriptRoot 'verify_m3_closeout_desktop.ps1')
+        return
+    }
+    if ($VerifyExternalDocuments) {
+        foreach ($name in 'D04.docx','D03.pdf') {
+            $samplePath = Join-Path $build $name
+            Select-KnowriftFile $samplePath 0
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton "查看处理进度 · $name" } 'document progress')
+            $null = Wait-KnowriftUi { Find-KnowriftText '本地解析' } 'progress panel'
+            Save-KnowriftScreen "$name-progress.png"
+            $null = Wait-KnowriftUi { Find-KnowriftText '可在「解析结果」中查看正文' } 'document ready' 240
+            Invoke-KnowriftButton (Find-KnowriftButton '解析结果')
+            $null = Wait-KnowriftUi { Find-KnowriftText '解析结果 · 第 1 段预览' } 'document preview'
+            Save-KnowriftScreen "$name-parsed.png"
+            Invoke-KnowriftButton (Find-KnowriftButton '原文件')
+            $start = Get-Date
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '用系统默认应用打开原文件' } 'open copy')
+            $null = Wait-KnowriftUi { Find-KnowriftText '已交给系统默认应用打开' } 'Windows accepted copy'
+            $copy = Get-ChildItem "$env:TEMP/Knowrift-*/Knowrift-$name" | Where-Object { $_.CreationTime -ge $start } | Select-Object -First 1
+            if (!$copy -or (Get-FileHash $copy.FullName).Hash -ne (Get-FileHash $samplePath).Hash) { throw "Copy mismatch $name" }
+            $result.steps += "$name parsed, handed to Windows, matching SHA-256."
+            Invoke-KnowriftButton (Find-KnowriftButton '关闭详情')
+        }
+        Stop-KnowriftDesktop
+        $result.state = 'PASS'
+        Write-Output "PASS Windows documents $root"
+        return
+    }
     Select-KnowriftFile $first 1
     if ($VerifySummary) { Save-KnowriftScreen '00-imported.png' }
     if ($DailyCheck) {
         . (Join-Path $PSScriptRoot 'verify_check_desktop.ps1')
         return
     }
+    if ($VerifyFileDetails) {
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '查看处理进度 · 同名资料.md' } 'file status')
+        $null = Wait-KnowriftUi { Find-KnowriftText '解析任务已结束' } 'finished stage'
+        Save-KnowriftScreen 'file-progress.png'
+        $nameButton = Wait-KnowriftUi {
+            Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+                $_.Current.Name -like '同名资料.md*版本*' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button'
+            } | Select-Object -First 1
+        } 'file name'
+        Invoke-KnowriftButton $nameButton
+        $null = Wait-KnowriftUi { Find-KnowriftText 'ALPHA-ONLY-314' } 'parsed before selection'
+        Save-KnowriftScreen 'file-parsed.png'
+        Invoke-KnowriftButton (Find-KnowriftButton '原文件')
+        $null = Wait-KnowriftUi { Find-KnowriftText '# Alpha' } 'raw heading'
+        Save-KnowriftScreen 'file-source.png'
+        Invoke-KnowriftButton (Find-KnowriftButton '下一段')
+        $null = Wait-KnowriftUi { Find-KnowriftText 'PAGE-END-705' } 'raw second page'
+        Invoke-KnowriftButton $nameButton
+        $null = Wait-KnowriftUi { Find-KnowriftText '解析结果 · 第 1 段预览' } 'repeated file click'
+        Invoke-KnowriftButton (Find-KnowriftButton '关闭详情')
+        $result.steps += 'File progress, parsed preview, raw Markdown paging and repeated file click before selection.'
+    }
     Select-KnowriftFile $second 2
-    $null = Wait-KnowriftUi { Find-KnowriftText '图片引用尚未处理，所在行 3' } 'image gap'
+    $null = Wait-KnowriftUi { Find-KnowriftText '图片路径、格式或大小不受支持（第 3 行）' } 'image gap'
     $result.steps += 'Native picker imported both matching names and B exposed the image gap.'
     $pickA = @(Get-KnowriftReadyMaterials)[0]
     $result.selectedShortRevision = $pickA.Current.Name.Split(' ')[-1]
@@ -298,11 +640,16 @@ try {
     }
     throw
 } finally {
+    if (($VerifyDeepSeekSynthetic -or $VerifyLongPracticeApprovedSections -or $ReplayApprovedLongRun) -and $result.Contains('reservedBeforeMicroCny')) {
+        $result.reservedAfterMicroCny = Get-SyntheticBudget
+    }
     [IO.File]::WriteAllText((Join-Path $root 'run.json'), ($result | ConvertTo-Json -Depth 10), $utf8)
     $env:KNOWRIFT_DEV_CHECK_FIXTURE = $originalFixture
     $env:KNOWRIFT_DEV_ANSWER_FAULTS = $originalFaults
     $env:KNOWRIFT_DEV_EVALUATION_FAULTS = $originalEvaluationFaults
     $env:KNOWRIFT_DEV_WORKSPACE = $originalWorkspace
+    $env:LOCALAPPDATA = $originalLocalAppData
+    $env:KNOWRIFT_OFFLINE_MODEL_LOG = $originalOfflineModelLog
     if ($script:app) {
         try {
             if (!$script:app.HasExited) {

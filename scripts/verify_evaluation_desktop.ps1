@@ -51,6 +51,11 @@ $secondAnswer = if ($VerifyLocalFeedback) { '同一进程内的线程各有独�
 try {
     $null = Wait-KnowriftUi { Find-KnowriftAnswer } 'first question editor'
     Wait-CheckText '第 1 / 2 题' 'first main question progress'
+    if ($VerifyInsights) {
+        Wait-CheckText '本轮进度' 'left practice rail on wide screen'
+        Wait-CheckText '当前题' 'current question in rail'
+        $null = Wait-KnowriftUi { Find-KnowriftButton '关闭学习洞察' } 'right inspector open by default on wide screen'
+    }
     $null = Wait-KnowriftUi { Find-KnowriftButton '确认提交' } 'first submission enabled'
     $result.steps += 'Entered first synthetic question from the original project and daily check flow.'
     Save-KnowriftScreen '01-first-question.png'
@@ -150,21 +155,142 @@ try {
     Wait-CheckText '回答已接收' 'second answer accepted'
     Wait-CheckText '逐要点评价已完成' 'second evaluation feedback'
     if ($VerifyLocalFeedback) { Wait-CheckText '存在关键错误' 'second answer incorrect' }
+    if ($SaveAfterEvaluation) {
+        $database = Join-Path $workspace 'knowrift.sqlite3'
+        function Read-EvaluatedPosition([string]$DraftState) {
+            $code = "import sqlite3,sys,json; c=sqlite3.connect(sys.argv[1]); print(c.execute('SELECT position_json FROM draft WHERE state=? ORDER BY rowid DESC LIMIT 1',(sys.argv[2],)).fetchone()[0]); c.close()"
+            $position = & py.exe -3.12 -B -X utf8 -c $code $database $DraftState
+            if ($LASTEXITCODE) { throw 'Failed to read evaluated position' }
+            $position | ConvertFrom-Json
+        }
+        $beforeSave = Read-EvaluatedPosition 'ACTIVE'
+        if (!$beforeSave.adoptedEvaluationId) { throw 'Test did not reach an adopted evaluation' }
+        Save-KnowriftScreen '05-before-intermediate-save.png'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '返回项目' } 'leave evaluated second question')
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存并退出' } 'save before next action')
+        $null = Wait-KnowriftUi { Find-KnowriftButton '历史记录' } 'project after evaluated save'
+        $savedPosition = Read-EvaluatedPosition 'SAVED'
+        $counts = (Current-AnswerSnapshot).counts
+        if ($counts.savepoint_record -ne 1 -or $counts.op_receipt -ne 1 -or $counts.answer -ne 3 -or
+            $savedPosition.questionId -ne $beforeSave.questionId -or
+            $savedPosition.adoptedEvaluationId -ne $beforeSave.adoptedEvaluationId) {
+            throw 'Intermediate save does not match the evaluated draft.'
+        }
+        Stop-KnowriftDesktop
+        Start-KnowriftDesktop
+        $result.resumedProcessId = $script:app.Id
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton $project } 'reopen project after evaluated save')
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '历史记录' } 'open evaluated history')
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '继续此检验' } 'continue the saved evaluation')
+        Wait-CheckText '存在关键错误' 'same evaluation after restart'
+        Wait-CheckText '第 2 / 2 题' 'same main question after restart'
+        $restoredPosition = Read-EvaluatedPosition 'ACTIVE'
+        if ($restoredPosition.questionId -ne $beforeSave.questionId -or
+            $restoredPosition.answerId -ne $beforeSave.answerId -or
+            $restoredPosition.adoptedEvaluationId -ne $beforeSave.adoptedEvaluationId) {
+            throw 'The resumed position changed question, answer or adopted evaluation.'
+        }
+        Save-KnowriftScreen '06-resumed-evaluation.png'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'next-question' } 'advance the saved answer')
+        Wait-CheckText '请再判断：同一进程中的线程如何使用地址空间？' 'follow-up after restarting'
+        $code = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('SELECT count(*) FROM advancement WHERE qid=?',(sys.argv[2],)).fetchone()[0]); c.close()"
+        $advanceCount = & py.exe -3.12 -B -X utf8 -c $code $database $beforeSave.questionId
+        if ($LASTEXITCODE -or $advanceCount -ne 1 -or (Current-AnswerSnapshot).counts.answer -ne 3) {
+            throw 'Evaluated answer or progression was duplicated.'
+        }
+        Save-KnowriftScreen '07-advanced-once.png'
+        Stop-KnowriftDesktop
+        $result.savedQuestion = $beforeSave.questionId
+        $result.steps += 'Saved an evaluated answer before progression, restarted from history, recovered the same question, answer and evaluation, and advanced exactly once.'
+        $result.state = 'PASS'
+        return
+    }
+    if ($VerifyGraphRetest) {
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'next-question' } 'record the second answer and enter its follow-up')
+        Wait-CheckText '请再判断：同一进程中的线程如何使用地址空间？' 'thread follow-up'
+        Type-CheckAnswer '不会'
+        $null = Wait-KnowriftUi { (Read-KnowriftCheck).text -eq '不会' } 'saved decline'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton '确认提交' } 'submit the decline')
+        Wait-CheckText '逐要点评价已完成' 'decline evaluated'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'next-question' } 'finish with the blind spot unresolved')
+        Wait-CheckText '两题检验已完成' 'first round ended'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '返回项目' } 'leave the active practice')
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存并退出' } 'save the incorrect answer')
+        $null = Wait-KnowriftUi { Find-KnowriftButton '历史记录' } 'project after saving'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '待复测' } 'filter graph for unresolved points')
+        Wait-CheckText '查看知识点依据 · 线程共享边界 · 待复测' 'the thread point is the visible match'
+        if (Find-KnowriftText '查看知识点依据 · 进程地址空间') { throw 'Filter showed a resolved point' }
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '全屏图谱' } 'expand graph')
+        $null = Wait-KnowriftUi { Find-KnowriftButton '退出全屏' } 'expanded graph'
+        $null = Wait-KnowriftUi {
+            $window = Get-KnowriftWindow
+            Get-KnowriftElements $window | Where-Object {
+                $_.Current.Name -eq '全屏知识图谱' -and
+                $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Window' -and
+                $_.Current.BoundingRectangle.Width -ge (0.9 * $window.Current.BoundingRectangle.Width)
+            } | Select-Object -First 1
+        } 'graph dialog covers the window'
+        Start-Sleep -Milliseconds 850
+        Save-KnowriftScreen '04-graph-fullscreen.png'
+        Invoke-KnowriftButton (Find-KnowriftButton '退出全屏')
+        Wait-CheckText '查看知识点依据 · 线程共享边界 · 待复测' 'filter remains after exiting fullscreen'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '未检验' } 'filter for untested concepts')
+        Wait-CheckText '未找到符合筛选条件的知识点' 'empty state for untested concepts'
+        Invoke-KnowriftButton (Wait-KnowriftUi {
+            Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+                $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.Name -like '学习盲点*'
+            } | Select-Object -First 1
+        } 'open blind spot cards')
+        foreach ($label in '我的回答','遗漏或答错的点','资料原句',$secondAnswer,'同一进程的线程共享地址空间。') {
+            Wait-CheckText $label "card shows $label"
+        }
+        Save-KnowriftScreen '05-blind-spot-comparison.png'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '复测这条' } 'start the selected local retest')
+        Wait-CheckText '第 1 / 1 题' 'single item retest'
+        Wait-CheckText '同一进程中有两个线程，请具体说明它们的地址空间关系。' 'retest question matches the selected thread concept'
+        Save-KnowriftScreen '06-single-retest.png'
+        $retestAnswer = '同一进程内的线程共享地址空间。'
+        Type-CheckAnswer $retestAnswer
+        $null = Wait-KnowriftUi { (Read-KnowriftCheck).text -eq $retestAnswer } 'retest draft saved'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton '确认提交' } 'submit selected retest')
+        Wait-CheckText '要点已覆盖' 'retest result'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-CheckButton 'next-question' } 'finish the single retest')
+        Wait-CheckText '单题复测已完成' 'single item complete'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '返回项目' } 'return after retest')
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存并退出' } 'save retest')
+        Invoke-KnowriftButton (Wait-KnowriftUi {
+            Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+                $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.Name -like '学习盲点*'
+            } | Select-Object -First 1
+        } 'reopen cards after retest')
+        Wait-CheckText '已纠正' 'card marked as fixed'
+        Wait-CheckText $secondAnswer 'original incorrect answer retained'
+        Save-KnowriftScreen '07-retest-resolved.png'
+        Stop-KnowriftDesktop
+        $result.steps += 'Verified status filters and fullscreen, compared original evidence, completed one local retest, and confirmed the original wrong answer was retained.'
+        $result.state = 'PASS'
+        return
+    }
     if ($VerifyInsights) {
-        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '学习洞察' } 'open study insights')
+        if (!(Find-KnowriftButton '关闭学习洞察')) {
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '学习洞察' } 'open study insights')
+        }
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '学习盲点' } 'open blind spots')
         $spot = Wait-KnowriftUi {
             Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
                 $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
-                    $_.Current.Name -like '答错*线程*'
+                    $_.Current.Name -eq '查看依据'
             } | Select-Object -First 1
         } 'current scope incorrect answer'
         Save-KnowriftScreen '04b-blind-spots.png'
         Invoke-KnowriftButton $spot
         Wait-CheckText '评价依据' 'evidence tab loaded'
-        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '打开资料原文' } 'open original from evidence')
+        Invoke-KnowriftButton (Wait-KnowriftUi {
+            (Find-KnowriftButton '定位到原文第 5 行') ?? (Find-KnowriftButton '打开资料原文')
+        } 'open original from evidence')
         Wait-CheckText '资料原文' 'source reader opened'
         Save-KnowriftScreen '04c-evidence.png'
+        Invoke-KnowriftButton (Find-KnowriftButton '关闭原文')
         $close = Find-KnowriftButton '关闭学习洞察'
         if ($close) { Invoke-KnowriftButton $close }
         $result.steps += 'Found the current-scope incorrect answer in learning insights and opened source evidence.'
