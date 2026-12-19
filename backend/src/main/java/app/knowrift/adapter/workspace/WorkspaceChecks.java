@@ -52,15 +52,16 @@ final class WorkspaceChecks implements Checks {
         Source(String revision, String fragment, String markdown) { this(revision,fragment,markdown,0,markdown.length()); }
     }
 
-    public Result start(String project, String scopeRef, String key) {
+    public Result start(String project, String scopeRef, String key, String retestFinding) {
         return write((db, now) -> {
-            String hash = digest(scopeRef);
+            String hash = retestFinding == null ? digest(scopeRef) : digest(scopeRef,retestFinding);
             var saved = receipt(db, "check.start", project, key, hash);
             if (saved != null) return new Result(200, saved);
             validateScope(db, project, scopeRef);
             var sid = id();
             var did = id();
             if (materialWaiting(db, project, scopeRef)) {
+                if (retestFinding != null) throw reject(409,"SOURCE_UNAVAILABLE","STOP");
                 // No stem, no checklist and no clock until the required material is ready.
                 var waiting = JSON.createObjectNode();
                 waiting.put("scopeRef", scopeRef);
@@ -73,16 +74,27 @@ final class WorkspaceChecks implements Checks {
                 return new Result(201, waitingResult);
             }
             var source = source(db, project, scopeRef);
+            String retestTitle = null;
+            if (retestFinding != null) {
+                if (!fixture) throw reject(409,"EVALUATION_UNAVAILABLE","STOP");
+                var finding = PracticeInsights.local(db,project,scopeRef).findings().stream()
+                        .filter(f -> f.id().equals(retestFinding) && !f.status().equals("FIXED"))
+                        .filter(f -> source.revision.equals(f.source().revision()) && source.fragment.equals(f.source().fragment()))
+                        .findFirst().orElseThrow(WorkspaceChecks::stale);
+                retestTitle = finding.title();
+            }
             var qid = id();
             var position = JSON.createObjectNode();
             position.put("scopeRef", scopeRef);
+            if (retestTitle != null) position.put("retestFinding", retestFinding);
             position.put("questionId", qid);
             position.putObject("presentation").put("presentationId", id()).put("visibleQuestionId", qid)
                     .put("phase", "PRESENTING").put("channel", "TEXT").put("elapsedMs", 0).put("canContinue", false);
             position.putObject("input").put("kind", "TEXT").put("inputVersion", 0).put("segmentId", id()).put("text", "");
-            execute(db, "INSERT INTO session(sid,project_id,mode,topic) VALUES(?,?,'DAILY',?)", sid, project, "地址空间");
+            execute(db, "INSERT INTO session(sid,project_id,mode,topic) VALUES(?,?,'DAILY',?)", sid, project,
+                    retestTitle == null ? "地址空间" : "复测 · " + retestTitle);
             execute(db, "INSERT INTO draft VALUES(?,?,NULL,'ACTIVE',0,0,0,?)", sid, did, position.toString());
-            prepareQuestions(db, sid, did, qid, source);
+            prepareQuestions(db, sid, did, qid, source, retestTitle);
             var result = snapshot(new Row(sid, did, 0, 0, 0, null, position));
             saveReceipt(db, "check.start", project, key, hash, result);
             return new Result(201, result);
@@ -90,14 +102,23 @@ final class WorkspaceChecks implements Checks {
     }
 
     private void prepareQuestions(Connection db, String sid, String did, String qid, Source source) throws SQLException {
+        prepareQuestions(db,sid,did,qid,source,null);
+    }
+
+    private void prepareQuestions(Connection db, String sid, String did, String qid, Source source, String retestTitle) throws SQLException {
         var items = localCheck.prepare(source.markdown);
+        if (retestTitle != null) {
+            items = items.stream().filter(item -> item.title().equals(retestTitle)).toList();
+            if (items.size() != 1) throw stale();
+        }
         for (int i = 0; i < items.size(); i++) {
             var candidate = items.get(i);
             var item = id();
             var question = i == 0 ? qid : id();
             execute(db, "INSERT INTO check_item VALUES(?,?,?,?,NULL)", sid, item, did, candidate.title());
             execute(db, "INSERT INTO rubric VALUES(?,?,?,?)", sid, item, id(), candidate.requirement());
-            execute(db, "INSERT INTO question VALUES(?,?,?,?,0,1,?,'LOCAL','VERIFIED')", sid, question, item, did, candidate.prompt());
+            execute(db, "INSERT INTO question VALUES(?,?,?,?,0,1,?,'LOCAL','VERIFIED')", sid, question, item, did,
+                    retestTitle == null ? candidate.prompt() : FixtureCheck.followUp(candidate.prompt(), 2));
             execute(db, "INSERT INTO question_source(sid,qid,source_id,revision_id,fragment_id) VALUES(?,?,?,?,?)",
                     sid, question, id(), source.revision, source.fragment);
         }
@@ -598,7 +619,8 @@ final class WorkspaceChecks implements Checks {
             var source=query(db,"WITH RECURSIVE layers(did,depth) AS (SELECT ?,0 UNION ALL SELECT p.did,l.depth+1 FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did JOIN savepoint_record p ON p.sid=d.sid AND p.save_id=d.base_save_id) SELECT s.revision_id,s.fragment_id FROM question_source s JOIN layers l ON l.did=(SELECT did FROM question WHERE sid=s.sid AND qid=s.qid) WHERE s.sid=? AND s.qid=? ORDER BY l.depth LIMIT 1",r->new String[]{r.getString(1),r.getString(2)},draft,session,session,question);
             if(source==null || source[0]==null || source[1]==null) throw reject(409,"SOURCE_UNAVAILABLE","STOP");
             var plan = progression(db, session, adopted);
-            String decision = plan.decision();
+            String decision = row.position.hasNonNull("retestFinding") && "FOLLOW_UP".equals(plan.decision())
+                    ? "NEEDS_REVIEW" : plan.decision();
             boolean follow = "FOLLOW_UP".equals(decision);
             int count = plan.ordinal() + (follow ? 1 : 0);
             if (follow) {

@@ -6,6 +6,17 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class MarkdownCheckWorkflowTest {
+    @Test void locatesExactBatchQuotesLocallyAndRejectsAmbiguousOrInventedQuotes() {
+        var workflow = new MarkdownCheckWorkflow(p -> """
+                {"points":[{"title":"栈","quote":"后进先出"},{"title":"队列","start":99,"end":100,"quote":"先进先出"}]}
+                """);
+        var points = workflow.extractAll("🧪后进先出。先进先出。");
+        assertEquals(2, points.get(0).evidence().start());
+        assertEquals(7, points.get(1).evidence().start());
+        assertThrows(IllegalArgumentException.class, () -> workflow.extractAll("后进先出，后进先出。先进先出。"));
+        assertThrows(IllegalArgumentException.class, () -> workflow.extractAll("后进先出。"));
+    }
+
     @Test void extractsEveryPointFromOneVerifiedSegment() {
         String source="栈遵循后进先出。队列遵循先进先出。";
         var workflow=new MarkdownCheckWorkflow(prompt->{

@@ -17,14 +17,18 @@ fn property<'a>(data: &'a Value, key: &str) -> Result<&'a str, String> {
     data[key].as_str().ok_or_else(|| "INVALID_RESPONSE".into())
 }
 
-pub fn start(core: &CoreClient, project: &str, scope: &str, key: &str) -> Result<Value, String> {
+pub fn start(core: &CoreClient, project: &str, scope: &str, key: &str, retest_finding: Option<&str>) -> Result<Value, String> {
+    let mut body = json!({
+        "projectId":project, "scopeRef":scope, "idempotencyKey":key, "mode":"DAILY",
+        "allowSearch":false, "allowExtension":false
+    });
+    if let Some(finding) = retest_finding {
+        body["retestFinding"] = json!(finding);
+    }
     core.material_request(
         &["sessions"],
         &[],
-        Some(json!({
-            "projectId":project, "scopeRef":scope, "idempotencyKey":key, "mode":"DAILY",
-            "allowSearch":false, "allowExtension":false
-        })),
+        Some(body),
     )
 }
 

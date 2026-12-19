@@ -55,7 +55,19 @@ final class LivePractice {
             return execute(frame);
         } catch (IOException | UncheckedIOException error) {
             var cause = error instanceof UncheckedIOException e ? e.getCause() : error;
-            return Map.of("code", "BUDGET_EXHAUSTED".equals(cause.getMessage()) ? "BUDGET_EXHAUSTED" : "PRACTICE_FAILED");
+            var reason = cause.getMessage();
+            if (reason == null) return Map.of("code", "PRACTICE_FAILED");
+            return Map.of("code", switch (reason) {
+                case "BUDGET_EXHAUSTED" -> "BUDGET_EXHAUSTED";
+                case "HTTP_401", "HTTP_403" -> "MODEL_AUTH_REJECTED";
+                case "HTTP_402" -> "MODEL_BALANCE_INSUFFICIENT";
+                case "HTTP_400", "HTTP_404", "HTTP_422" -> "MODEL_REQUEST_REJECTED";
+                case "HTTP_429" -> "MODEL_RATE_LIMITED";
+                case "TIMEOUT" -> "MODEL_TIMEOUT";
+                case "CONNECT_FAILED", "TLS_FAILED" -> "MODEL_CONNECTION_FAILED";
+                case "INVALID_OR_MISSING_RESPONSE" -> "MODEL_RESPONSE_INVALID";
+                default -> "PRACTICE_FAILED";
+            });
         } catch (RuntimeException error) {
             return Map.of("code", "PRACTICE_FAILED");
         }
@@ -448,6 +460,9 @@ final class LivePractice {
         long remaining = IntegrationBudget.remaining(ledger);
         view.put("remaining",remaining);
         try (var c = db.connect()) { canonicalView(c,project,scope,index,total,view); }
+        // Batch extraction and question generation each reserve separately. If only the
+        // extraction fits, its receipt stays available for the next launch.
+        view.put("questionHold", (batchCandidate(source) ? 1 : 2) * IntegrationBudget.FLASH_HOLD);
         if ("preview".equals(action)) return view;
         if ("question".equals(action) && question==null && batchCandidate(source)) {
             Planned planned;
@@ -576,7 +591,7 @@ final class LivePractice {
                 || (summary && (outcomes.size() != total || pending >= 0 || index != total-1))
                 || ("follow".equals(action) && (pending >= 0 || result == null || "SUPPORTED".equals(field(result,"status")) || view.get("decline") != null)))
             throw new IllegalArgumentException();
-        int holdCount=ask ? (batchCandidate(source) ? Boolean.TRUE.equals(view.get("pointPlanReady")) ? 1 : 2 : 2) : 1;
+        int holdCount=ask ? 2 : 1;
         if (remaining < holdCount * IntegrationBudget.FLASH_HOLD) return Map.of("code","BUDGET_EXHAUSTED");
         var usage = new java.util.ArrayList<Map<String,Object>>();
         var port = SpringAiModelAdapter.forCompletion(raw -> {
@@ -1091,7 +1106,7 @@ final class LivePractice {
         if(update(c,"UPDATE draft SET state='SAVED',cp=cp+1,elapsed_ms=?,position_json=? WHERE sid=? AND did=? AND state='ACTIVE' AND cv=? AND cp=?",
                 nextElapsed,position.toString(),sid,did,cv,cp)!=1) throw new IllegalStateException("CANONICAL_STALE");
         update(c,"UPDATE session SET head_save_id=? WHERE sid=?",save,sid);
-        WorkspaceChecks.saveReceipt(c,"practice.canonicalSave",project,scope,
+        WorkspaceChecks.saveReceipt(c,"practice.canonicalSave",project,scope+":"+save,
                 ImportFiles.sha((sid+"/"+save).getBytes(StandardCharsets.UTF_8)),Map.of("sessionId",sid,"savepointId",save,"draftId",did,"finished",false));
     }
 

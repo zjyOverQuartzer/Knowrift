@@ -26,7 +26,8 @@ public interface Checks {
 
     Result submit(String key, Answer answer);
     Object resolve(String project, String session, String key);
-    Result start(String project, String scopeRef, String key);
+    default Result start(String project, String scopeRef, String key) { return start(project,scopeRef,key,null); }
+    Result start(String project, String scopeRef, String key, String retestFinding);
     Object read(String project, String session);
     Object visible(String project, String session, String draft, String presentation, long cv, long cp);
     List<String> checklist(String project, String session);

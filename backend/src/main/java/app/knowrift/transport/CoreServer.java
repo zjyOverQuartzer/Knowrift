@@ -217,11 +217,13 @@ public final class CoreServer implements AutoCloseable {
         var project = field(node, "projectId");
         synchronized (streams) {
             if (path.equals("/v1/sessions")) {
-                fields(node, "requestId", "idempotencyKey", "projectId", "mode", "scopeRef", "allowSearch", "allowExtension");
+                if (node.has("retestFinding"))
+                    fields(node, "requestId", "idempotencyKey", "projectId", "mode", "scopeRef", "allowSearch", "allowExtension", "retestFinding");
+                else fields(node, "requestId", "idempotencyKey", "projectId", "mode", "scopeRef", "allowSearch", "allowExtension");
                 if (!"DAILY".equals(field(node, "mode")) || !node.path("allowSearch").isBoolean()
                         || !node.path("allowExtension").isBoolean() || node.path("allowSearch").asBoolean()
                         || node.path("allowExtension").asBoolean()) throw invalid();
-                return checks.start(project, field(node, "scopeRef"), key);
+                return checks.start(project, field(node, "scopeRef"), key, node.has("retestFinding") ? field(node,"retestFinding") : null);
             }
             var parts = path.split("/", -1);
             if(parts.length==5 && "continuations".equals(parts[4])){

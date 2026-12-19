@@ -7,5 +7,7 @@ export type InsightFinding = {
 export type InsightSnapshot = { points: InsightPoint[]; findings: InsightFinding[]; code?: string }
 export const readInsights = (project: string, scope: string) => practice<InsightSnapshot>(project, scope, 'insights', 0)
 export const insightStatus = (status: string) => ({
-  INCORRECT: '答错', INCOMPLETE: '漏答', FIXED: '已纠正',
+  INCORRECT: '答错', INCOMPLETE: '漏答', FIXED: '已纠正', UNCERTAIN: '待核对',
 }[status] ?? '待核对')
+export const canRetestFinding = (finding: InsightFinding) =>
+  finding.status !== 'FIXED' && (finding.index !== null || Boolean(finding.session))

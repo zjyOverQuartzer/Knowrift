@@ -28,10 +28,12 @@ final class PracticeInsights {
     static Snapshot local(Connection c, String project, String scope) throws SQLException {
         var points = new LinkedHashMap<String,Point>();
         var findings = new LinkedHashMap<String,Finding>();
+        var passedRetests = new java.util.HashSet<String>();
         try (var st = c.prepareStatement("""
                 SELECT i.sid,i.item_id,i.concept_id,q.qid,q.prompt,qs.revision_id,qs.fragment_id,
                        f.point_id,f.judgement,f.reason,a.confirmed_text,
-                       json_extract(ci.source_snapshot,'$.quote'),s.head_save_id
+                       json_extract(ci.source_snapshot,'$.quote'),s.head_save_id,
+                       json_extract(root.position_json,'$.retestFinding')
                 FROM check_item i JOIN session s USING(sid) JOIN draft root ON root.sid=i.sid AND root.did=i.did
                 JOIN question q USING(sid,item_id) JOIN question_source qs USING(sid,qid)
                 JOIN draft question_layer ON question_layer.sid=q.sid AND question_layer.did=q.did
@@ -53,6 +55,11 @@ final class PracticeInsights {
                     String id = r.getString(1) + ":" + r.getString(2);
                     String title = r.getString(3);
                     String status = r.getString(9);
+                    String retestFinding = r.getString(14);
+                    if (retestFinding != null) {
+                        if ("COVERED".equals(status)) passedRetests.add(retestFinding);
+                        continue;
+                    }
                     var previous=points.get(id);
                     String quote=orEmpty(r.getString(12));
                     if (quote.isBlank() && previous!=null) quote=previous.quote();
@@ -61,16 +68,24 @@ final class PracticeInsights {
                     points.put(id,source);
                     if (status == null || r.getString(8)==null) continue;
                     String key=id+":"+r.getString(8);
+                    var earlier = findings.get(key);
                     if ("COVERED".equals(status)) {
-                        if (!findings.containsKey(key)) continue;
-                        status="FIXED";
+                        if (earlier != null) findings.put(key, fixed(earlier));
+                        continue;
                     }
+                    if (earlier != null) continue;
                     findings.put(key,new Finding(key,title,r.getString(5),status,r.getString(10),
                             orEmpty(r.getString(11)),source,r.getString(1),r.getString(13),null));
                 }
             }
         }
+        findings.replaceAll((key, row) -> passedRetests.contains(key) ? fixed(row) : row);
         return new Snapshot(new ArrayList<>(points.values()),new ArrayList<>(findings.values()));
+    }
+
+    private static Finding fixed(Finding row) {
+        return new Finding(row.id(),row.title(),row.prompt(),"FIXED",row.detail(),row.answer(),
+                row.source(),row.session(),row.savepoint(),row.index());
     }
 
     static String orEmpty(String value) { return value==null?"":value; }

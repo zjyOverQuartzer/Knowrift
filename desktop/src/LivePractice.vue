@@ -4,7 +4,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { paid, practice, type Action } from './bridge/practice'
 import { readModelSettings } from './bridge/model-settings'
 
-const props = defineProps<{ projectId: string; scopeRef: string; review: boolean; initialIndex?: number }>()
+const props = defineProps<{ projectId: string; scopeRef: string; review: boolean; initialIndex?: number; initialRetest?: boolean }>()
 const emit = defineEmits<{ exit: []; insights: [] }>()
 const verdict = { SUPPORTED: '回答正确', INCORRECT: '回答有误', INCOMPLETE: '还需补充', UNCERTAIN: '暂时无法判断' }
 type Practice = {
@@ -26,6 +26,7 @@ type Practice = {
   digest: string
   source: string
   remaining: number
+  questionHold?: number
   question?: { title: string; prompt: string }
   result?: { answer: string; status: keyof typeof verdict; detail: string }
 }
@@ -37,12 +38,23 @@ const objection = ref('')
 const retestAnswer = ref('')
 const saved = ref(false)
 const message = ref('')
+const modelErrors: Record<string,string> = {
+  MODEL_AUTH_REJECTED: 'DeepSeek 拒绝鉴权，请核对当前 API Key 和权限。',
+  MODEL_BALANCE_INSUFFICIENT: 'DeepSeek 返回账户余额不足。已停止本次请求。',
+  MODEL_REQUEST_REJECTED: 'DeepSeek 拒绝了请求，请核对当前模型和 API 配置。',
+  MODEL_RATE_LIMITED: 'DeepSeek 限制了本次请求。请稍后手动重试。',
+  MODEL_TIMEOUT: '等待 DeepSeek 响应超时，可能已计费。系统不会自动重发。',
+  MODEL_CONNECTION_FAILED: '无法连接 DeepSeek，请检查网络。系统不会自动重发。',
+  MODEL_RESPONSE_INVALID: 'DeepSeek 响应未通过格式或用量校验，可能已计费。系统不会自动重发。',
+  PRACTICE_FAILED: '模型练习结果未能应用。请核对本地记录，系统不会自动重发。',
+}
 const panel = ref<HTMLElement>()
+const retestSection = ref<HTMLElement>()
 const actionBar = computed(() => {
   const current = view.value
   if (!current || props.review) return undefined
   if (current.retestQuestion && !current.retestResult) return { kind:'retest-answer' as const, label:'确认提交复测', disabled:!retestAnswer.value.trim() || current.remaining < 50000 }
-  if (!current.question) return { kind:'question' as const, label:'确认发送原文并出题', disabled:current.remaining < 100000 }
+  if (!current.question) return { kind:'question' as const, label:'确认发送原文并出题', disabled:current.remaining < (current.questionHold ?? 100000) }
   if (!current.result) return { kind:'evaluate' as const, label:'确认发送回答并评价', disabled:!answer.value.trim() || current.remaining < 50000 }
   if (current.follow && !current.correction) return { kind:'correct' as const, label:'确认发送补答并评价', disabled:!answer.value.trim() || current.remaining < 50000 }
   return undefined
@@ -57,7 +69,7 @@ async function run(action: Action, index = view.value?.index ?? -1) {
     if (paid(action)) {
       const c = await readModelSettings()
       if (c.provider !== 'DeepSeek' || c.model !== 'deepseek-flash' ||
-          c.endpoint !== 'https://api.deepseek.com' || !c.keyConfigured || c.credentialProblem) throw 'STALE_CONFIG'
+          c.endpoint !== 'https://api.deepseek.com' || !c.keyConfigured || c.credentialProblem) throw 'PRACTICE_PROFILE_UNAVAILABLE'
       version = c.configVersion
     }
     const data = await practice<Practice>(props.projectId, props.scopeRef, action, index, version,
@@ -81,17 +93,24 @@ async function run(action: Action, index = view.value?.index ?? -1) {
     retestAnswer.value = ''
     if (action === 'draft') emit('exit')
   } catch (e) {
-    message.value = String(e) === 'STALE_CONFIG' ? '请在模型设置保存 DeepSeek、https://api.deepseek.com、deepseek-flash 和密钥，再重新打开练习。'
+    message.value = ['STALE_CONFIG', 'PRACTICE_PROFILE_UNAVAILABLE'].includes(String(e)) ? '请在模型设置中将已配置密钥的 DeepSeek Flash 设为当前，然后重试。'
       : String(e) === 'BUDGET_EXHAUSTED' ? '剩余预算不足，已停止新请求。已完成的答案保留，剩余题目可在预算补充后继续。'
-      : action === 'preview' ? '请确认范围内的资料均已完整导入。系统会将长片段切分后逐段出题，题目数量按资料确定。'
+      : modelErrors[String(e)] ?? (
+        action === 'preview' ? '请确认范围内的资料均已完整导入。系统会将长片段切分后逐段出题，题目数量按资料确定。'
       : action === 'review' ? '无法读取本题记录。'
       : action === 'draft' ? '草稿未能保存，请保留当前回答。'
       : action === 'edit' ? '总结保存失败，请保留编辑内容后重试。'
-      : '未能确认结果，可能已计费。请先重新读取记录，系统不会自动重发。'
+      : '未能确认结果，可能已计费。请先重新读取记录，系统不会自动重发。')
+    if (paid(action) && (String(e) in modelErrors || String(e) === 'BUDGET_EXHAUSTED')) {
+      view.value = await practice<Practice>(props.projectId, props.scopeRef, 'preview', index).catch(() => view.value)
+    }
   } finally {
     busy.value = false
     await nextTick()
-    if (action === 'preview' || action === 'review') panel.value?.querySelector('.practice-scroll')?.scrollTo({ top: 0 })
+    if (action === 'preview' || action === 'review') {
+      if (props.initialRetest && retestSection.value) retestSection.value.focus()
+      else panel.value?.querySelector('.practice-scroll')?.scrollTo({ top: 0 })
+    }
   }
 }
 </script>
@@ -111,6 +130,9 @@ async function run(action: Action, index = view.value?.index ?? -1) {
     <p v-if="message" class="feedback failed" role="alert">{{ message }}</p>
     <div v-if="view" class="question-card">
       <p v-if="!review" class="notice">本机联调预算共 5 元，扣除预留后剩余 {{ (view.remaining / 1e6).toFixed(2) }} 元。</p>
+      <p v-if="!review && view.remaining < (view.question ? 50000 : view.questionHold ?? 100000) && !view.complete" class="notice" role="status">
+        剩余预算不足，已暂停新的模型请求。已完成的作答和已提取的知识点仍保留，可从这里继续。
+      </p>
       <template v-if="review || !view.retestQuestion || view.retestResult">
       <details v-if="view.source" :key="view.index" :open="!view.question || review">
         <summary>本题资料原文</summary>
@@ -146,10 +168,12 @@ async function run(action: Action, index = view.value?.index ?? -1) {
               <button :disabled="busy || !objection.trim() || view.remaining < 50000" @click="run('reassess')">确认申请评价复核</button>
             </details>
           </section>
-          <details v-if="!review && !view.retestQuestion && view.pending < 0 && view.pendingRetest < 0">
+          <details v-if="!review && !view.retestQuestion && (initialRetest || (view.pending < 0 && view.pendingRetest < 0))"
+                   ref="retestSection" tabindex="-1" :open="initialRetest">
             <summary>主动复测</summary>
             <p class="notice">向 DeepSeek 发送原文、知识点和原题，换一道题检验同一知识点，预留 0.05 元。</p>
-            <button :disabled="busy || view.remaining < 50000" @click="run('retest-question')">确认开始复测</button>
+            <p v-if="view.pending >= 0 || view.pendingRetest >= 0" class="notice">请先完成当前范围中待提交的题目或复测。</p>
+            <button :disabled="busy || view.remaining < 50000 || view.pending >= 0 || view.pendingRetest >= 0" @click="run('retest-question')">确认开始复测</button>
           </details>
           <section v-if="view.follow" class="prior-turns practice-detail" aria-label="本题追问">
             <h4>针对性追问</h4>
@@ -203,7 +227,7 @@ async function run(action: Action, index = view.value?.index ?? -1) {
         </template>
       </template>
       </template>
-      <section v-if="view.retestQuestion" class="retest-panel" aria-label="主动复测">
+      <section v-if="view.retestQuestion" ref="retestSection" tabindex="-1" class="retest-panel" aria-label="主动复测">
         <h4>主动复测</h4>
         <p>{{ view.retestQuestion.prompt }}</p>
         <template v-if="view.retestResult">

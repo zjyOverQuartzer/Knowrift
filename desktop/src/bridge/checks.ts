@@ -11,6 +11,8 @@ export function findingLabel(status?: string) {
   }
 }
 
+export type DailyProgress = { items: string[]; current?: number; followUp?: number; finished: boolean }
+
 export interface CheckPair {
   snapshot: {
     coreInstanceId: string
@@ -134,8 +136,8 @@ export function target(pair: CheckPair, projectId: string) {
   }
 }
 
-export const startCheck = (project: string, scopeRef: string, key: string) =>
-  invoke<{ sessionId: string }>('start_check', { project, scopeRef, key })
+export const startCheck = (project: string, scopeRef: string, key: string, retestFinding?: string) =>
+  invoke<{ sessionId: string }>('start_check', { project, scopeRef, key, retestFinding })
 export const readCheck = (project: string, session: string) => invoke<CheckPair>('read_check', { project, session })
 export const checkHint = (pair: CheckPair, project: string, key: string, hintId: string | null, state: 'REQUEST' | 'UNRESOLVED' | 'SHOWN') =>
   invoke<{ hintId: string; text: string; contentVersion: number; checkpointVersion: number }>('check_hint', { ...target(pair, project), key, hintId, state })

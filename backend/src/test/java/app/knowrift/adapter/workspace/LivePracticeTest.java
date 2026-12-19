@@ -79,6 +79,7 @@ class LivePracticeTest {
             case 3 -> "{\"status\":\"SUPPORTED\",\"detail\":\"通过\",\"quote\":\"后进先出\",\"start\":0,\"end\":4}";
             case 4 -> "{\"title\":\"队列\",\"quote\":\"队列\",\"start\":0,\"end\":2}";
             case 5 -> "{\"question\":\"队列问题？\"}";
+            case 6 -> "{\"status\":\"SUPPORTED\",\"detail\":\"通过\",\"quote\":\"先进先出\",\"start\":0,\"end\":4}";
             default -> throw new AssertionError();
         },10,10);
         var service=new LivePractice(db,(c,p,s)->sources,root.resolve("budget"),sender);
@@ -91,16 +92,22 @@ class LivePracticeTest {
         service.run(frame);
         String sid=String.valueOf(generated.get("sessionId"));
         frame.put("action","draft").put("answer","").put("requestId","c".repeat(32));
-        service.run(frame);
+        assertNull(service.run(frame).get("code"));
         var restarted=new LivePractice(WorkspaceDatabase.open(root.resolve("canonical-resume.sqlite3")),(c,p,s)->sources,root.resolve("budget"),sender);
         var next=restarted.run(frame.put("action","preview").put("index",-1));
         assertEquals(1,next.get("index"));
         frame.put("index",1).put("action","question").put("confirmed",true).put("digest",String.valueOf(next.get("digest"))).put("requestId","d".repeat(32));
         var second=restarted.run(frame);
         assertEquals(sid,second.get("sessionId"),second.toString());
+        var evaluated=restarted.run(frame.put("action","evaluate").put("answer","先进先出").put("requestId","e".repeat(32)));
+        assertNotNull(evaluated.get("result"),evaluated.toString());
+        var savedAgain=restarted.run(frame.put("action","draft").put("answer","").put("requestId","f".repeat(32)));
+        assertNull(savedAgain.get("code"), savedAgain.toString());
         try(var c=db.connect()) {
             assertEquals(1,WorkspaceDatabase.integer(c,"SELECT count(*) FROM session WHERE sid='"+sid+"'"));
-            assertEquals(1,WorkspaceDatabase.integer(c,"SELECT count(*) FROM savepoint_record WHERE sid='"+sid+"' AND finished=0"));
+            assertEquals(2,WorkspaceDatabase.integer(c,"SELECT count(*) FROM answer WHERE sid='"+sid+"'"));
+            assertEquals(2,WorkspaceDatabase.integer(c,"SELECT count(*) FROM material_command_receipt WHERE operation='practice.canonicalSave'"));
+            assertEquals(2,WorkspaceDatabase.integer(c,"SELECT count(*) FROM savepoint_record WHERE sid='"+sid+"' AND finished=0"));
             assertEquals(2,WorkspaceDatabase.integer(c,"SELECT count(*) FROM question WHERE sid='"+sid+"'"));
         }
     }

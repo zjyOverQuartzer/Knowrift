@@ -7,12 +7,15 @@ import { createProject, materialMessage, type Project } from './bridge/materials
 import ProjectMaterials from './ProjectMaterials.vue'
 import ModelSettings from './ModelSettings.vue'
 import StudyInsights from './StudyInsights.vue'
+import EvidencePdfPage from './EvidencePdfPage.vue'
+import { openFileSource } from './bridge/materials'
 import { projectMaterials, readOriginal, type ProjectMaterials as MaterialsView, type Original } from './bridge/materials'
-import type { InsightFinding, InsightPoint } from './bridge/insights'
+import { canRetestFinding, type InsightFinding, type InsightPoint } from './bridge/insights'
+import { evidenceFormat, excerptContext, locateEvidence } from './evidence-location'
 import DailyCheck from './DailyCheck.vue'
 import LivePractice from './LivePractice.vue'
 import { practice, type PracticeHistory } from './bridge/practice'
-import { pendingAnswer, readCheck } from './bridge/checks'
+import { pendingAnswer, readCheck, startCheck, type DailyProgress } from './bridge/checks'
 import { readWorkspace, retryCore, type Workspace } from './bridge/workspace'
 import { continueSession, listSessionHistory, readSavepoint, restoreDraft, updateSavedSummary, type HistoryPage, type SavepointView } from './bridge/session-lifecycle'
 
@@ -26,45 +29,112 @@ const project = ref<Project>()
 const insightView = ref<MaterialsView>()
 const editedScope = ref(false)
 const insightOpen = ref(true)
+const graphExpanded = ref(false)
+const currentMaterial = ref('')
+const retestBusy = ref(false)
+const retestError = ref('')
+let localRetestKey: { finding: string; key: string } | undefined
+const dailyProgress = ref<DailyProgress>()
 const insightRefresh = ref(0)
 const insightTrigger = ref<HTMLButtonElement>()
 const evidence = ref<Original>()
+const evidencePoint = ref<InsightPoint>()
+const evidenceLocation = computed(() => evidence.value && evidencePoint.value
+  ? locateEvidence(evidence.value, evidencePoint.value.fragment, evidencePoint.value.quote)
+  : undefined)
+const evidenceExpanded = ref(false)
+const evidenceExcerpt = computed(() => {
+  const match = evidenceLocation.value?.match
+  if (!match) return
+  const context = excerptContext(match)
+  return { ...(evidenceExpanded.value ? match : context), shortened: context.shortened }
+})
 const evidenceTarget = ref<HTMLElement>()
+const previewFormat = computed(() => evidenceFormat(evidence.value?.displayName ?? ''))
+const externalStatus = ref('')
+const externalBusy = ref(false)
+const desk = ref<HTMLElement>()
 const evidenceError = ref('')
+let evidenceOrigin: HTMLButtonElement | undefined
+let evidenceScroll = 0
 const drawer = ref<HTMLDialogElement>()
 function setDrawer(el: unknown) { drawer.value = el instanceof HTMLDialogElement ? el : undefined }
 const media = typeof window === 'undefined' ? undefined : window.matchMedia('(max-width: 1160px)')
 const compact = ref(media?.matches ?? false)
-const updateMedia = () => { compact.value = media?.matches ?? false; insightOpen.value = !compact.value && !activeCheck.value && !live.value }
+const updateMedia = () => { compact.value = media?.matches ?? false; insightOpen.value = !compact.value }
 onMounted(() => { updateMedia(); media?.addEventListener('change',updateMedia) })
 onUnmounted(() => media?.removeEventListener('change',updateMedia))
 let evidenceRequest = 0
 function toggleInsights(open: boolean) {
   insightOpen.value = open
-  if (!open) void nextTick(() => insightTrigger.value?.focus())
+  if (!open) {
+    graphExpanded.value = false
+    void nextTick(() => insightTrigger.value?.focus())
+  }
+}
+function cancelInsights() {
+  if (graphExpanded.value) graphExpanded.value = false
+  else toggleInsights(false)
 }
 function readScope(view: MaterialsView, changed: boolean) {
   insightView.value = view
   editedScope.value = changed
 }
-async function openEvidence(point: InsightPoint) {
+async function openEvidence(point: InsightPoint, origin: HTMLButtonElement, original?: Original) {
   const id = insightProject.value
   const version = insightView.value?.scope.scopeVersion
   if (!id || version === undefined) return
   const request = ++evidenceRequest
   evidenceError.value = ''
   try {
-    const result = await readOriginal(id, point.revision, version, undefined, point.fragment || undefined)
-    if (request !== evidenceRequest) return
+    const result = original ?? await readOriginal(id, point.revision, version, undefined, point.fragment || undefined)
+    if (request !== evidenceRequest || !origin.isConnected) return
+    if (!evidence.value) evidenceScroll = desk.value?.scrollTop ?? 0
+    evidenceOrigin = origin
+    graphExpanded.value = false
+    evidenceExpanded.value = false
+    externalStatus.value = ''
+    externalBusy.value = false
     evidence.value = result
-    if (compact.value) insightOpen.value = false
+    evidencePoint.value = point
     await nextTick()
-    evidenceTarget.value?.focus()
+    if (request === evidenceRequest) {
+      evidenceTarget.value?.focus()
+      if (previewFormat.value === 'markdown') {
+        evidenceTarget.value?.querySelector('mark')?.scrollIntoView({ block: 'nearest' })
+      }
+    }
   } catch {
     if (request !== evidenceRequest) return
     evidenceError.value = '暂时无法定位原文，请核对资料范围后重试。'
-    if (compact.value) insightOpen.value = false
   }
+}
+async function openEvidenceFile() {
+  const current = evidence.value
+  if (!current || externalBusy.value) return
+  externalBusy.value = true
+  externalStatus.value = ''
+  const request = evidenceRequest
+  try {
+    await openFileSource(insightProject.value, current.revisionId)
+    if (request === evidenceRequest) externalStatus.value = '已交给 Windows 默认应用打开。'
+  } catch (error) {
+    if (request === evidenceRequest) externalStatus.value = materialMessage(error)
+  } finally {
+    if (request === evidenceRequest) externalBusy.value = false
+  }
+}
+async function closeEvidence() {
+  const origin = evidenceOrigin
+  evidenceRequest++
+  evidenceOrigin = undefined
+  evidence.value = evidencePoint.value = undefined
+  evidenceError.value = ''
+  insightOpen.value = true
+  await nextTick()
+  if (desk.value) desk.value.scrollTop = evidenceScroll
+  if (origin?.isConnected) origin.focus()
+  else insightTrigger.value?.focus()
 }
 
 const activeCheckKey = 'knowrift-visible-check'
@@ -76,12 +146,15 @@ function readActiveCheck(): { project: string; session: string } | undefined {
 }
 const activeCheck = ref(readActiveCheck())
 const history = ref<HistoryPage>()
-const live = ref<{ scope: string; review: boolean; index?: number }>()
+const live = ref<{ scope: string; review: boolean; index?: number; retest?: boolean }>()
 const insightProject = computed(() => activeCheck.value?.project ?? project.value?.projectId ?? '')
 const canShowInsights = computed(() => Boolean(insightProject.value && !showingSettings.value &&
   workspace.value.phase === 'ready' && (!live.value || (!live.value.review && live.value.scope === insightView.value?.scope.scopeRef))))
 const liveHistory = ref<PracticeHistory>()
 watch(insightProject, async (id, _previous, cleanup) => {
+  currentMaterial.value = ''
+  retestError.value = ''
+  graphExpanded.value = false
   insightView.value = undefined
   editedScope.value = false
   let valid = true
@@ -92,20 +165,23 @@ watch(insightProject, async (id, _previous, cleanup) => {
     if (valid && !insightView.value) insightView.value = data
   } catch { /* Project materials may still be loading. */ }
 }, { immediate: true })
-watch(() => [insightProject.value, insightView.value?.scope.scopeRef], () => {
-  evidenceRequest++
-  evidence.value = undefined
-  evidenceError.value = ''
-})
-watch([drawer, insightOpen], ([dialog, open]) => {
-  if (dialog && open && !dialog.open) dialog.showModal()
-  if (dialog?.open && !open) dialog.close()
+let modalInsights = false
+watch([drawer, insightOpen, evidence, compact, graphExpanded], ([dialog, open, preview, narrow, expanded]) => {
+  if (!dialog) return
+  const modal = narrow || expanded
+  const visible = open && (!narrow || !preview)
+  if (dialog.open && (!visible || modalInsights !== modal)) dialog.close()
+  if (visible && !dialog.open) {
+    if (modal) dialog.showModal()
+    else dialog.show()
+    modalInsights = modal
+  }
 }, { flush: 'post' })
 const liveOffset = ref(0)
-function openLive(scope: string, review = false, index?: number) {
+function openLive(scope: string, review = false, index?: number, retest = false) {
   if (!canLeaveSummary()) return
   viewedSavepoint.value = undefined
-  live.value = { scope, review, index }
+  live.value = { scope, review, index, retest }
 }
 function leaveLive() {
   live.value = undefined
@@ -119,8 +195,8 @@ const summarySavedDraft = ref('')
 const summaryBusy = ref(false)
 const summaryMessage = ref('')
 const historyMode = ref(false)
-watch(() => [Boolean(activeCheck.value || live.value), historyMode.value] as const, ([practice]) => {
-  insightOpen.value = !practice && !compact.value
+watch(() => [Boolean(activeCheck.value || live.value), historyMode.value] as const, () => {
+  insightOpen.value = !compact.value
   insightRefresh.value++
 })
 const navigating = computed(() => historyLoading.value || summaryBusy.value || creating.value)
@@ -192,6 +268,32 @@ async function openInsightReview(finding: InsightFinding) {
       topic: finding.title, mode: 'DAILY', activeDraftId: null, savedAtMs: null, status: 'FINISHED' })
   } else if (finding.index !== null && insightView.value?.scope.scopeRef) {
     openLive(insightView.value.scope.scopeRef, false, finding.index)
+  }
+}
+
+async function retestInsight(finding: InsightFinding) {
+  const scope = insightView.value?.scope.scopeRef
+  const id = insightProject.value
+  if (!id || !scope || retestBusy.value || activeCheck.value || live.value || !canRetestFinding(finding) || !canLeaveSummary()) return
+  retestError.value = ''
+  if (finding.index !== null) {
+    openLive(scope, false, finding.index, true)
+    if (compact.value) toggleInsights(false)
+    return
+  }
+  retestBusy.value = true
+  try {
+    if (localRetestKey?.finding !== finding.id) localRetestKey = { finding: finding.id, key: crypto.randomUUID() }
+    const result = await startCheck(id, scope, localRetestKey.key, finding.id)
+    if (insightProject.value === id && insightView.value?.scope.scopeRef === scope && !activeCheck.value && !live.value) {
+      localRetestKey = undefined
+      enterCheck(result.sessionId)
+      if (compact.value) toggleInsights(false)
+    }
+  } catch {
+    if (insightProject.value === id) retestError.value = '暂时无法开始这条复测。请确认原资料仍在当前范围内，然后重试。'
+  } finally {
+    retestBusy.value = false
   }
 }
 async function loadSummaryIntoView(replaceDraft: boolean) {
@@ -312,6 +414,12 @@ async function restoreActive(entry: HistoryPage['items'][number]) {
   finally { historyLoading.value = false }
 }
 const showingSettings = ref(false)
+watch(() => [insightProject.value, insightView.value?.scope.scopeRef, activeCheck.value?.session, live.value, canShowInsights.value], () => {
+  evidenceRequest++
+  evidence.value = evidencePoint.value = undefined
+  evidenceOrigin = undefined
+  evidenceError.value = ''
+})
 const projectName = ref('')
 const nameField = ref<HTMLInputElement>()
 const sidebar = ref(true)
@@ -439,28 +547,51 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main :class="{ focused: activeCheck || live, collapsed: !sidebar, 'with-insights': canShowInsights && insightOpen && !compact }">
-    <aside v-if="!activeCheck && !live && sidebar">
+  <main :class="{ focused: activeCheck || live, collapsed: !sidebar, 'with-insights': canShowInsights && insightOpen && !compact, 'wide-practice': Boolean(activeCheck || (live && !live.review)) && !compact }">
+    <aside v-if="!activeCheck && !live && sidebar" class="workspace-sidebar">
       <div class="brand"><img src="./brand.png" alt="" width="36" height="36" />知隙 <span>Knowrift</span></div>
       <template v-if="workspace.phase === 'ready'">
         <nav aria-label="工作区导航">
-          <button :disabled="navigating" :aria-pressed="!project && !showingSettings" @click="chooseProject()"><Glyph name="home" />工作台</button>
-          <button :disabled="navigating" @click="newProject"><Glyph name="plus" />新建项目</button>
+          <button class="sidebar-home" :disabled="navigating" :aria-current="!project && !showingSettings ? 'page' : undefined" @click="chooseProject()"><Glyph name="home" />工作台</button>
+          <button class="sidebar-create" :disabled="navigating" @click="newProject"><Glyph name="plus" />新建项目</button>
         </nav>
         <h2 class="shelf">我的项目 <small>{{ workspace.projects.length }}</small></h2>
         <ul class="project-list" aria-label="本机项目">
           <li v-for="entry in workspace.projects" :key="entry.projectId">
-            <button :disabled="navigating" :title="entry.name" :aria-pressed="!showingSettings && project?.projectId === entry.projectId" @click="chooseProject(entry)">
+            <button :disabled="navigating" :title="entry.name" :aria-current="!showingSettings && project?.projectId === entry.projectId ? 'page' : undefined" @click="chooseProject(entry)">
               <Glyph name="folder" /><span>{{ entry.name }}</span>
             </button>
           </li>
         </ul>
         <small v-if="!workspace.projects.length" class="empty-side">暂无项目</small>
-        <button class="settings-link" :disabled="navigating" :aria-pressed="showingSettings"
+        <button class="settings-link" :disabled="navigating" :aria-current="showingSettings ? 'page' : undefined"
                 @click="showingSettings = !showingSettings"><Glyph name="settings" />{{ showingSettings ? '返回工作区' : '打开模型设置' }}</button>
       </template>
     </aside>
-    <section class="desk" :class="{ 'practice-desk': activeCheck || live }" aria-labelledby="title">
+    <aside v-if="!compact && (activeCheck || (live && !live.review))" class="practice-rail" aria-label="本轮导航">
+      <div class="brand"><img src="./brand.png" alt="" width="38" height="38" />知隙 <span>Knowrift</span></div>
+      <div class="practice-rail-heading"><Glyph name="list" /><h2>本轮进度</h2></div>
+      <template v-if="activeCheck">
+        <ol v-if="dailyProgress?.items.length" class="rail-steps">
+          <li v-for="(item, index) in dailyProgress.items" :key="index"
+              :aria-current="dailyProgress.current === index + 1 && !dailyProgress.finished ? 'step' : undefined">
+            <span class="rail-number" aria-hidden="true">{{ index + 1 }}</span>
+            <div><strong>{{ item }}</strong>
+              <small v-if="dailyProgress.finished || (dailyProgress.current ?? 0) > index + 1">已完成</small>
+              <small v-else-if="dailyProgress.current === index + 1">{{ dailyProgress.followUp ? `追问 ${dailyProgress.followUp} / 2` : '当前题' }}</small>
+              <small v-else>待作答</small>
+            </div>
+          </li>
+        </ol>
+        <p v-else class="rail-note">资料就绪后显示题目进度。</p>
+        <p class="rail-note">追问仍属于当前题。保存并退出后，可从历史继续。</p>
+      </template>
+      <template v-else>
+        <p class="rail-note">DeepSeek 逐题练习。可在中间查看题号和本段原文。</p>
+        <p class="rail-note">发送原文或回答前会要求确认。</p>
+      </template>
+    </aside>
+    <section ref="desk" class="desk" :class="{ 'practice-desk': activeCheck || live }" aria-labelledby="title">
       <header class="desk-header">
         <button v-if="!activeCheck && !live" class="icon-only" :aria-label="sidebar ? '收起侧栏' : '展开侧栏'" :aria-expanded="sidebar" @click="sidebar = !sidebar"><Glyph name="side" /></button>
         <img v-else src="./brand.png" alt="" width="26" height="26" />
@@ -468,17 +599,42 @@ onUnmounted(() => {
         <Glyph v-if="!activeCheck && !live && (project || showingSettings)" name="arrow" />
         <h1 id="title">{{ activeCheck ? (project?.name || '知隙') : showingSettings ? '模型设置' : project ? project.name : '工作台' }}</h1>
         <span :class="{ online: workspace.phase === 'ready' }" role="status">{{ coreLabel }}</span>
-        <button v-if="canShowInsights" ref="insightTrigger" class="insight-trigger" :aria-expanded="insightOpen" @click="toggleInsights(!insightOpen)"><Glyph name="graph" />学习洞察</button>
+        <button v-if="canShowInsights" ref="insightTrigger" class="insight-trigger" :aria-expanded="insightOpen && (!compact || !evidence)" :disabled="compact && !!evidence" @click="toggleInsights(!insightOpen)"><Glyph name="graph" />学习洞察</button>
       </header>
+      <article v-if="evidence" ref="evidenceTarget" tabindex="-1" class="material-original evidence-reader"
+               aria-labelledby="evidence-title" @keydown.esc.stop.prevent="closeEvidence">
+        <header class="project-actions">
+          <div><small>{{ previewFormat === 'pdf' || previewFormat === 'word' ? '文件依据' : '资料原文' }}</small><h2 id="evidence-title">{{ evidence.displayName }}</h2></div>
+          <div class="project-actions">
+            <button v-if="previewFormat === 'pdf' || previewFormat === 'word'" class="secondary" type="button"
+                    :disabled="externalBusy" @click="openEvidenceFile">{{ previewFormat === 'pdf' ? '打开 PDF 原件' : '打开 Word 原件' }}</button>
+            <button class="secondary" type="button" @click="closeEvidence">关闭原文</button>
+          </div>
+        </header>
+        <p v-if="externalStatus" role="status">{{ externalStatus }}</p>
+        <EvidencePdfPage v-if="evidenceLocation?.pdfPage" :project="insightProject"
+                         :revision="evidence.revisionId" :page="evidenceLocation.pdfPage" />
+        <section v-for="fragment in evidence.fragments" :key="fragment.fragmentId">
+          <h3>{{ fragment.fragmentId === evidencePoint?.fragment && evidenceLocation
+            ? evidenceLocation.label : fragment.headingPath.join(' / ') || '正文' }}</h3>
+          <template v-if="fragment.fragmentId === evidencePoint?.fragment && evidenceExcerpt">
+            <pre>{{ evidenceExcerpt.before }}<mark>{{ evidenceExcerpt.text }}</mark>{{ evidenceExcerpt.after }}</pre>
+            <button v-if="evidenceExcerpt.shortened" class="secondary" type="button" :aria-expanded="evidenceExpanded"
+                    @click="evidenceExpanded = !evidenceExpanded">{{ evidenceExpanded ? '只看引文附近' : '展开整个片段' }}</button>
+          </template>
+          <pre v-else>{{ fragment.body }}</pre>
+        </section>
+      </article>
+      <div v-show="!evidence" class="desk-content">
       <p v-if="host.state === 'failed'" class="notice">未能读取宿主版本，请重新检查或重启桌面程序。</p>
       <p v-else-if="host.state === 'preview'" class="notice">请打开桌面程序检查宿主连接。</p>
       <p v-else-if="workspace.phase === 'starting'" class="notice">正在检查数据库并启动核心服务…</p>
       <p v-else-if="workspace.phase !== 'ready'" class="notice">{{ reason }}</p>
       <DailyCheck v-if="activeCheck" :key="activeCheck.session" :project="activeCheck.project" :session="activeCheck.session"
-                  :ready="workspace.phase === 'ready'" @exit="exitCheck" @insights="insightRefresh++" />
+                  :ready="workspace.phase === 'ready'" @exit="exitCheck" @insights="insightRefresh++" @progress="dailyProgress = $event" />
       <ModelSettings v-if="workspace.phase === 'ready' && showingSettings" />
       <LivePractice v-if="project && live" :project-id="project.projectId" :scope-ref="live.scope"
-                    :review="live.review" :initial-index="live.index" @exit="leaveLive" @insights="insightRefresh++" />
+                    :review="live.review" :initial-index="live.index" :initial-retest="live.retest" @exit="leaveLive" @insights="insightRefresh++" />
       <template v-if="workspace.phase === 'ready' && !showingSettings && !activeCheck && !live">
         <nav v-if="project" class="project-actions tabs" aria-label="项目视图">
           <button type="button" :aria-pressed="!historyMode" :disabled="navigating" @click="historyMode && chooseProject(project)"><Glyph name="folder" />{{ historyMode ? '返回项目' : '项目资料' }}</button>
@@ -527,7 +683,7 @@ onUnmounted(() => {
             <p v-else>在上方创建项目后，就可以导入学习资料了。</p>
           </div>
         </div>
-        <ProjectMaterials v-if="project && !historyMode" :key="project.projectId" :project="project" @check="enterCheck" @live="openLive" @scope="readScope" />
+        <ProjectMaterials v-if="project && !historyMode" :key="project.projectId" :project="project" @check="enterCheck" @live="openLive" @scope="readScope" @material="currentMaterial = $event" />
         <section v-if="project && historyMode" aria-label="历史记录" class="session-history">
           <h2>检验历史</h2>
           <p v-if="historyLoading" role="status">正在读取历史记录…</p>
@@ -594,14 +750,6 @@ onUnmounted(() => {
           </article>
         </section>
       </template>
-      <p v-if="evidenceError" class="feedback failed" role="alert">{{ evidenceError }}</p>
-      <article v-if="evidence" ref="evidenceTarget" tabindex="-1" class="material-original evidence-reader" aria-label="资料原文">
-        <header class="project-actions"><h2>{{ evidence.displayName }}</h2><button class="secondary" @click="evidence=undefined">关闭原文</button></header>
-        <section v-for="fragment in evidence.fragments" :key="fragment.fragmentId">
-          <h3>{{ fragment.headingPath.join(' / ') || '正文' }} · 第 {{ fragment.lineStart }}–{{ fragment.lineEnd }} 行</h3>
-          <pre>{{ fragment.body }}</pre>
-        </section>
-      </article>
       <details class="diagnostics" :open="workspace.phase !== 'ready'">
         <summary>运行状态</summary>
       <dl aria-live="polite" :aria-busy="checking">
@@ -621,12 +769,16 @@ onUnmounted(() => {
         <small v-if="checkedAt">上次检查 {{ checkedAt }}</small>
       </footer>
       </details>
+      </div>
     </section>
-    <component v-if="canShowInsights && insightOpen" :is="compact ? 'dialog' : 'section'" :ref="setDrawer"
-               class="insight-shell" aria-labelledby="insight-title" @cancel.prevent="toggleInsights(false)">
+    <dialog v-if="canShowInsights && (insightOpen || evidence)" :ref="setDrawer"
+               class="insight-shell" :class="{ 'insight-modal': compact || graphExpanded, 'insight-expanded': graphExpanded }"
+               aria-labelledby="insight-title" @cancel.prevent="cancelInsights">
       <StudyInsights :project="insightProject" :scope="insightView?.scope" :materials="insightView?.materials ?? []"
-                     :changed="editedScope" :refresh="insightRefresh" :practicing="Boolean(activeCheck || live)"
-                     @close="toggleInsights(false)" @source="openEvidence" @review="openInsightReview" />
-    </component>
+                     :current-material="currentMaterial" :expanded="graphExpanded" :retest-busy="retestBusy" :retest-error="retestError"
+                     :changed="editedScope" :refresh="insightRefresh" :practicing="Boolean(activeCheck || live)" :source-error="evidenceError"
+                     @close="toggleInsights(false)" @source="openEvidence" @review="openInsightReview"
+                     @retest="retestInsight" @expand="graphExpanded = $event" />
+    </dialog>
   </main>
 </template>

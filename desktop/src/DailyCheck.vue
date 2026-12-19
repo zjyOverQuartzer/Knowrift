@@ -3,11 +3,11 @@ import Glyph from "./Glyph.vue"
 import { assistanceLabel, checkHint, findingLabel } from './bridge/checks'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { reviewCheck, answerReceipt, pendingAnswer, progressCheck, readRetryReceipt, retryEvaluation, submitAnswer, type ReceiptState } from './bridge/checks'
-import { checkItems, clock, edit, follow, pauseCheck, present, readCheck, target, type CheckPair } from './bridge/checks'
+import { checkItems, clock, edit, follow, pauseCheck, present, readCheck, target, type CheckPair, type DailyProgress } from './bridge/checks'
 import { closeDraft, readOperationReceipt } from './bridge/session-lifecycle'
 
 const props = defineProps<{ project: string; session: string; ready: boolean }>()
-const emit = defineEmits<{ exit: []; insights: [] }>()
+const emit = defineEmits<{ exit: []; insights: []; progress: [value: DailyProgress] }>()
 const pair = ref<CheckPair>()
 const items = ref<string[]>([])
 const editor = ref<HTMLTextAreaElement>()
@@ -316,6 +316,10 @@ async function nextQuestion() {
 
 const checkFinished = computed(() => pair.value?.snapshot.session.status === 'COMPLETED'
   || pair.value?.snapshot.session.presentation.phase === 'ENDED')
+watch([items, checkFinished, () => pair.value?.visible.itemNumber, () => pair.value?.visible.followUpIndex],
+  ([list, finished, current, followUp]) => emit('progress', { items: list, finished, current, followUp }),
+  { immediate: true })
+
 
 async function confirmAnswer() {
   const current = pair.value
@@ -478,34 +482,53 @@ async function leaveCheck(operation: 'SAVE' | 'DISCARD') {
       || lock.value === 'CHECKING' || retryBusy.value || progressBusy.value) return
   lifecycleBusy.value = true
   lifecycleMessage.value = ''
-  const { session } = current.snapshot
-  const identity = [props.project, props.session, session.draftId, session.contentVersion,
-    session.baseSavepointId ?? '', operation].join('|')
-  if (closeIntent?.identity !== identity || closeIntent.operation !== operation) {
-    closeIntent = { identity, key: crypto.randomUUID(), operation }
-  }
-  const operationKey = closeIntent.key
-  try {
-    await closeDraft({ projectId: props.project, sessionId: props.session, draftId: session.draftId,
-      expectedContentVersion: session.contentVersion, baseSavepointId: session.baseSavepointId ?? null,
-      operation, idempotencyKey: operationKey })
-    closeIntent = undefined
-    emit('exit')
-  } catch (error) {
+  const original = current.snapshot.session
+  const close = async (session: typeof original, retryStale: boolean): Promise<boolean> => {
+    const identity = [props.project, props.session, session.draftId, session.contentVersion,
+      session.baseSavepointId ?? '', operation].join('|')
+    if (closeIntent?.identity !== identity || closeIntent.operation !== operation) {
+      closeIntent = { identity, key: crypto.randomUUID(), operation }
+    }
+    const operationKey = closeIntent.key
     try {
+      await closeDraft({ projectId: props.project, sessionId: props.session, draftId: session.draftId,
+        expectedContentVersion: session.contentVersion, baseSavepointId: session.baseSavepointId ?? null,
+        operation, idempotencyKey: operationKey })
+      return true
+    } catch (error) {
       const receipt = await readOperationReceipt({ projectId: props.project, sessionId: props.session,
-        operation, draftId: session.draftId, idempotencyKey: operationKey })
-      if (receipt.receiptStatus === 'ACCEPTED') {
-        closeIntent = undefined
-        emit('exit')
-        return
+        operation, draftId: session.draftId, idempotencyKey: operationKey }).catch(() => undefined)
+      if (receipt?.receiptStatus === 'ACCEPTED') return true
+      if (String(error) === 'STALE_VERSION') {
+        const refreshed = await readCheck(props.project, props.session).catch(() => undefined)
+        if (refreshed && !disposed) {
+          install(refreshed)
+          const latest = refreshed.snapshot.session
+          if (retryStale && receipt?.receiptStatus === 'NOT_FOUND' && operation === 'SAVE'
+              && original.answerId && latest.answerId === original.answerId
+              && latest.draftId === original.draftId && latest.sessionId === original.sessionId
+              && latest.baseSavepointId === original.baseSavepointId && latest.questionId === original.questionId
+              && latest.presentation.presentationId === original.presentation.presentationId
+              && latest.presentation.phase === original.presentation.phase
+              && latest.contentVersion > original.contentVersion) {
+            return close(latest, false)
+          }
+        }
+        lifecycleMessage.value = '检验已变化，请核对当前题目后重新确认。'
+      } else if (receipt?.receiptStatus === 'NOT_FOUND') {
+        lifecycleMessage.value = '未找到退出回执，当前草稿仍保留；可以安全重试。'
+      } else {
+        lifecycleMessage.value = '退出结果尚未确认，当前草稿仍保留；请稍后核对。'
       }
-      lifecycleMessage.value = receipt.receiptStatus === 'PENDING'
-        ? '保存结果仍在核对中，草稿保持不变。' : '未找到保存回执，当前草稿仍保留；可以安全重试。'
-    } catch {
-      lifecycleMessage.value = String(error).includes('STALE_VERSION')
-        ? '检验已变化，请刷新当前状态后重新确认。' : '保存或放弃未确认，当前草稿仍保留；请稍后核对。'
-    } finally { reread = true }
+      reread = true
+      return false
+    }
+  }
+  try {
+    if (await close(original, true)) {
+      closeIntent = undefined
+      emit('exit')
+    }
   } finally { lifecycleBusy.value = false }
 }
 watch(() => props.ready, ready => ready ? void pulse() : disarm())
@@ -540,8 +563,8 @@ onUnmounted(() => {
     <div v-if="pair" class="practice-stack">
       <section class="question-card" aria-label="当前题">
         <template v-if="checkFinished">
-          <h3 role="status">两题检验已完成</h3>
-          <p>点击「返回项目」，选择「保存并退出」，即可在历史中回看两题并编辑总结。</p>
+          <h3 role="status">{{ pair.visible.itemTotal === 1 ? '单题复测已完成' : '两题检验已完成' }}</h3>
+          <p>点击「返回项目」，选择「保存并退出」，即可在历史中回看作答并编辑总结。</p>
         </template>
         <template v-else-if="pair.snapshot.session.presentation.phase === 'WAITING'">
           <h3 role="status">等待资料就绪</h3>

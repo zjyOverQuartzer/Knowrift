@@ -387,9 +387,10 @@ pub async fn start_check(
     project: String,
     scope_ref: String,
     key: String,
+    retest_finding: Option<String>,
 ) -> Result<Value, String> {
     let core = state.client()?;
-    run_material(move || checks::start(&core, &project, &scope_ref, &key)).await
+    run_material(move || checks::start(&core, &project, &scope_ref, &key, retest_finding.as_deref())).await
 }
 
 #[tauri::command]
