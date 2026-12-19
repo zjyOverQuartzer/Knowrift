@@ -6,6 +6,7 @@ param(
     [string]$Sample = (Join-Path $PSScriptRoot '同名资料.md'),
     [string]$LabSamples,
     [string]$RetrievalSamples,
+    [string]$OcrSamples,
     [Parameter(Mandatory)][string]$OutputDirectory
 )
 $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -42,6 +43,11 @@ if ($RetrievalSamples) {
 if ($LabSamples) {
     foreach ($name in @('D02.pdf','D03.pdf','D04.docx','D05.doc')) {
         Copy-Item -LiteralPath (Join-Path $LabSamples $name) -Destination $package
+    }
+}
+if ($OcrSamples) {
+    foreach ($name in @('图片识别演示.md','ocr-example.png','ocr-empty.png')) {
+        Copy-Item -LiteralPath (Join-Path $OcrSamples $name) -Destination $package
     }
 }
 $manifest = Get-ChildItem -LiteralPath $package -File | Sort-Object Name | ForEach-Object {

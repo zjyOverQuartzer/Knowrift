@@ -1,14 +1,40 @@
 <script setup lang="ts">
+import MaterialDetail from "./MaterialDetail.vue"
 import Glyph from "./Glyph.vue"
-import { onMounted, onUnmounted, ref, computed, watch } from 'vue'
+import { onMounted, onUnmounted, ref, computed, watch, nextTick } from 'vue'
 import { startCheck } from './bridge/checks'
 import {
   materialMessage, pickMaterial, projectMaterials, readImportTask, readOriginal, searchMaterials as searchMaterialsApi, selectScope,
-  type GraphEdit, type MaterialSearch, type Original, type Project, type ProjectMaterials,
+  type FileDetail, type Material, type GraphEdit, type MaterialSearch, type Original, type Project, type ProjectMaterials,
 } from './bridge/materials'
 
 const props = defineProps<{ project: Project }>()
-const emit = defineEmits<{ check: [session: string]; live: [scopeRef: string]; scope: [view: ProjectMaterials, changed: boolean] }>()
+const emit = defineEmits<{ check: [session: string]; live: [scopeRef: string]; scope: [view: ProjectMaterials, changed: boolean]; material: [revision: string] }>()
+const detailChoice = ref<{ id: string; tab: 'progress' | 'parsed' }>()
+const fileDetail = ref<InstanceType<typeof MaterialDetail>>()
+const stages = ref<Record<string,FileDetail['stage']>>({})
+let detailTrigger: HTMLElement | undefined
+const detailMaterial = computed(() => view.value?.materials.find(item => item.revisionId === detailChoice.value?.id))
+async function showDetail(material: Material, tab: 'progress' | 'parsed', event: Event) {
+  emit('material', material.revisionId)
+  detailTrigger = event.currentTarget as HTMLElement
+  detailChoice.value = { id: material.revisionId, tab }
+  await nextTick()
+  fileDetail.value?.focus()
+}
+async function closeDetail() {
+  detailChoice.value = undefined
+  await nextTick()
+  detailTrigger?.focus()
+}
+function updateDetailStatus(detail: FileDetail) {
+  stages.value[detail.revisionId] = detail.stage
+  const material = view.value?.materials.find(item => item.revisionId === detail.revisionId)
+  if (material && detail.state !== material.state) {
+    material.state = detail.state
+    material.reason = detail.reason
+  }
+}
 const mode = ref<'local' | 'online'>('local')
 let start: { scopeRef: string; key: string } | undefined
 const view = ref<ProjectMaterials>()
@@ -22,7 +48,7 @@ const busy = ref(false)
 const message = ref('')
 const failure = ref('')
 const changed = computed(() => JSON.stringify(draft.value) !== JSON.stringify(view.value?.scope.ready ?? []))
-const stateLabels = { QUEUED: '待处理', SUCCEEDED: '可使用', PARTIAL: '正文可使用，有缺口', FAILED: '导入失败' }
+const stateLabels = { QUEUED: '排队中', SUCCEEDED: '可使用', PARTIAL: '正文可使用，有缺口', FAILED: '导入失败' }
 const selected = computed(() => new Set(view.value?.scope.ready ?? []))
 watch([view, changed], ([current, dirty]) => { if (current) emit('scope',current,dirty) })
 let active = true
@@ -126,6 +152,7 @@ function beginCheck() {
 }
 
 function openOriginal(revisionId: string, targetPages: (string | undefined)[] = [undefined], fragmentId?: string) {
+  emit('material', revisionId)
   const version = view.value?.scope.scopeVersion
   if (version === undefined) return
   return act(async () => {
@@ -163,19 +190,28 @@ function search() {
       </div>
       <ul v-else class="materials-list" aria-label="项目资料">
         <li v-for="material in view.materials" :key="material.revisionId">
-          <label class="material-choice">
+          <div class="material-choice">
             <input v-model="draft" type="checkbox" :value="material.revisionId"
                    :aria-label="material.displayName + ' · ' + material.revisionId.slice(0, 8)"
                    :disabled="busy || !['SUCCEEDED', 'PARTIAL'].includes(material.state)" />
-            <Glyph name="file" /><span><strong>{{ material.displayName }}</strong>
-              <small>{{ material.revisionId.slice(0, 8) }} · {{ stateLabels[material.state] }}</small>
-            </span>
-          </label>
+            <button type="button" class="file-name" :aria-expanded="detailChoice?.id===material.revisionId"
+                    @click="showDetail(material, ['SUCCEEDED','PARTIAL'].includes(material.state) ? 'parsed' : 'progress', $event)">
+              <Glyph name="file" /><span><strong>{{ material.displayName }}</strong><small>版本 {{ material.revisionId.slice(0,8) }}</small></span>
+            </button>
+          </div>
+          <button type="button" class="file-state" :data-state="stages[material.revisionId] ?? material.state"
+                  :aria-label="`查看处理进度 · ${material.displayName}`"
+                  @click="showDetail(material,'progress',$event)">
+            {{ material.state==='QUEUED' && stages[material.revisionId]==='PROCESSING' ? '正在解析' : stateLabels[material.state] }}
+          </button>
           <p v-if="material.reason" class="material-gap">{{ materialMessage(material.reason) }}</p>
           <button v-if="selected.has(material.revisionId)" class="secondary" type="button"
                   :disabled="busy" @click="openOriginal(material.revisionId)">查看原文</button>
         </li>
       </ul>
+      <MaterialDetail v-if="detailMaterial && detailChoice" ref="fileDetail" :key="detailMaterial.revisionId"
+                      :project-id="project.projectId" :material="detailMaterial" :initial="detailChoice.tab"
+                      @close="closeDetail" @status="updateDetailStatus" />
       <button v-if="view.materials.length" type="button" :disabled="busy || !changed || !draft.length"
               @click="saveSelection">保存资料范围</button>
       <section v-if="view.scope.ready.length" class="practice-bar">
@@ -184,7 +220,7 @@ function search() {
           <label><input v-model="mode" type="radio" value="local" /> 离线演示</label>
           <label><input v-model="mode" type="radio" value="online" /> DeepSeek 练习</label>
         </div>
-        <p class="notice">{{ mode === 'local' ? '使用随包的同名资料.md，离线完成两题。' : '按资料与标题顺序练习，最多 10 段，每段不超过 400 字符。打开预览免费，发送前逐次确认。' }}</p>
+        <p class="notice">{{ mode === 'local' ? '使用随包的同名资料.md，离线完成两题。' : '按资料与标题顺序练习。确认发送后，正文及适用的图片 OCR 文字可用于出题。图片文件留在本地。' }}</p>
         <button type="button" :disabled="busy || changed" @click="beginCheck"><Glyph name="play" />开始日常检验</button>
       </section>
       <details v-if="nodes.length" class="study-graph">
@@ -223,7 +259,9 @@ function search() {
         <p v-for="gap in searchResult?.gaps" :key="gap" class="notice">{{ gap }}</p>
         <ul v-if="searchResult?.results.length" aria-label="检索结果">
           <li v-for="item in searchResult.results" :key="item.revisionId + item.fragmentId">
-            <strong>{{ item.displayName }} · 第 {{ item.lineStart }}–{{ item.lineEnd }} 行</strong>
+            <strong>{{ item.displayName }} · {{ item.imageOrigin
+              ? '原文第 ' + item.imageOrigin.line + ' 行 · 图片 ' + item.imageOrigin.index + ' OCR'
+              : '第 ' + item.lineStart + '–' + item.lineEnd + ' 行' }}</strong>
             <pre>{{ item.snippet }}</pre>
             <button type="button" class="secondary" :disabled="busy" @click="openOriginal(item.revisionId,[undefined],item.fragmentId)">回看原文位置</button>
           </li>
@@ -241,7 +279,8 @@ function search() {
                 @click="openOriginal(original.revisionId, [...pages, original.nextPage ?? undefined])">下一页</button>
       </nav>
       <div v-for="fragment in original.fragments" :key="fragment.fragmentId">
-        <h4>{{ fragment.headingPath.join(' / ') || '正文' }} · 第 {{ fragment.lineStart }}–{{ fragment.lineEnd }} 行</h4>
+        <h4>{{ fragment.imageOrigin ? '图片 OCR · 原文第 ' + fragment.imageOrigin.line + ' 行 · 图片 ' + fragment.imageOrigin.index
+          : (fragment.headingPath.join(' / ') || '正文') + ' · 第 ' + fragment.lineStart + '–' + fragment.lineEnd + ' 行' }}</h4>
         <pre tabindex="0">{{ fragment.body }}</pre>
       </div>
     </article>

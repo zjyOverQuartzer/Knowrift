@@ -48,18 +48,49 @@ final class LocalIndex {
         }
         return cached;
     }
+    private record Manifest(String build,String file,String hash) {}
+
     private byte[] load(String project,String revision,Release release) {
-        try(var c=db.connect();var q=query(c,"""
-                SELECT file_ref,file_hash FROM index_slot JOIN index_manifest USING(project_id,revision_id,engine,build_id)
-                WHERE project_id=? AND revision_id=? AND engine=? AND config_hash=? AND release_id IS ?
-                """,project,revision,release==null?"BM25":"BGE-M3",release==null?TOKENIZER:CONFIG,
-                release==null?null:release.id);var rows=q.executeQuery()) {
-            if(!rows.next() || !rows.getString(1).matches("[a-f0-9-]{36}\\.json") || !root.toRealPath().equals(root)) return null;
-            var path=root.resolve(rows.getString(1));
+        var engine=release==null?"BM25":"BGE-M3";
+        var manifests=new ArrayList<Manifest>();
+        String selected;
+        try(var c=db.connect()) {
+            selected=first(c,"SELECT build_id FROM index_slot WHERE project_id=? AND revision_id=? AND engine=?",
+                    project,revision,engine);
+            if(selected==null) return null;
+            try(var q=query(c,"""
+                    SELECT build_id,file_ref,file_hash FROM index_manifest
+                    WHERE project_id=? AND revision_id=? AND engine=? AND config_hash=? AND release_id IS ?
+                    ORDER BY (build_id=?) DESC,rowid DESC
+                    """,project,revision,engine,release==null?TOKENIZER:CONFIG,release==null?null:release.id,selected);
+                    var rows=q.executeQuery()) {
+                while(rows.next()) manifests.add(new Manifest(rows.getString(1),rows.getString(2),rows.getString(3)));
+            }
+        } catch(SQLException unavailable) { return null; }
+        for(var manifest:manifests) {
+            var bytes=verifiedBytes(manifest);
+            if(bytes==null) continue;
+            if(!selected.equals(manifest.build)) {
+                try {
+                    db.write((c,now)->update(c,"""
+                            UPDATE index_slot SET build_id=?,generation=generation+1
+                            WHERE project_id=? AND revision_id=? AND engine=? AND build_id=?
+                            """,manifest.build,project,revision,engine,selected));
+                } catch(SQLException unavailable) { /* The exact-release snapshot is still safe for this read. */ }
+            }
+            return bytes;
+        }
+        return null;
+    }
+
+    private byte[] verifiedBytes(Manifest manifest) {
+        try {
+            if(!manifest.file.matches("[a-f0-9-]{36}\\.json") || !root.toRealPath().equals(root)) return null;
+            var path=root.resolve(manifest.file);
             if(!path.toRealPath().equals(path) || Files.size(path)>64_000_000) return null;
             var bytes=Files.readAllBytes(path);
-            return ImportFiles.sha(bytes).equals(rows.getString(2)) ? bytes : null;
-        } catch(IOException|SQLException unavailable) {return null;}
+            return ImportFiles.sha(bytes).equals(manifest.hash) ? bytes : null;
+        } catch(IOException unavailable) { return null; }
     }
     private record Build(String revision,int count,String id,String sha) {}
     private void publish(String project,Map<String,? extends List<?>> groups,Release release) throws IOException {
@@ -121,7 +152,7 @@ final class LocalIndex {
             }
             inputs.addAll(e.getValue());
         }
-        var embedded=LocalModels.embed(inputs);
+        var embedded=LocalModels.embed(db.workspaceDirectory(), inputs);
         if(!release.equals(release())) throw new IOException("Model changed during indexing");
         var additions=new LinkedHashMap<String,List<double[]>>();
         var result=new ArrayList<double[]>();

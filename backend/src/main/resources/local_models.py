@@ -67,7 +67,35 @@ def embed(source):
     return vectors
 
 
+def ocr(source):
+    import base64
+    import io
+    import numpy as np
+    from PIL import Image
+    from mineru.model.ocr.pp_ocr_v6_onnx import PPOCRv6ONNX
+
+    root = lab / "models/MinerU-4_models_onnx/OCR/paddleocr"
+    engine = PPOCRv6ONNX(str(root / "ch_PP-OCRv6_tiny_det_infer.onnx"),
+                        str(root / "ch_PP-OCRv6_small_rec_infer.onnx"),
+                        intra_op_num_threads=4)
+    result = []
+    for data in json.loads(source.read_text(encoding="utf8")):
+        try:
+            with Image.open(io.BytesIO(base64.b64decode(data, validate=True))) as image:
+                if image.width * image.height > 16_000_000:
+                    raise ValueError("image too large")
+                image.thumbnail((2400, 2400))
+                rgba = image.convert("RGBA")
+                background = Image.new("RGB", rgba.size, "white")
+                background.paste(rgba, mask=rgba.getchannel("A"))
+                blocks = engine.ocr(np.asarray(background)[:, :, ::-1].copy())[0] or []
+            result.append(" ".join(item[1][0].strip() for item in blocks if item[1][0].strip())[:5_000])
+        except (OSError, ValueError, RuntimeError):
+            result.append("")
+    return result
+
+
 if __name__ == "__main__":
     path = Path(sys.argv[1]).resolve()
-    result = embed(path) if path.suffix == ".json" else parse(path)
+    result = {".json": embed, ".ocr": ocr}.get(path.suffix, parse)(path)
     path.with_name("output.json").write_text(json.dumps(result, ensure_ascii=False, allow_nan=False), encoding="utf8")

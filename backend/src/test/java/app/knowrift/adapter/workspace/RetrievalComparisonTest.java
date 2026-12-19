@@ -3,6 +3,7 @@ package app.knowrift.adapter.workspace;
 import java.nio.file.*;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import tools.jackson.databind.json.JsonMapper;
 import static app.knowrift.adapter.workspace.WorkspaceMaterials.*;
@@ -10,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RetrievalComparisonTest {
     @Test @EnabledIfSystemProperty(named="lab",matches="true")
-    void compareSameEvidence() throws Exception {
+    void compareSameEvidence(@TempDir Path runtime) throws Exception {
         var root=Path.of(System.getenv().getOrDefault("KNOWRIFT_LAB","D:/Code/KnowriftLab"),"rag-graph-c/data");
         var docs=new ArrayList<SearchDoc>();
         var texts=new ArrayList<String>();
@@ -26,7 +27,7 @@ class RetrievalComparisonTest {
         var mapper=new JsonMapper();
         var questions=mapper.readTree(Files.readAllBytes(root.resolve("queries.json")));
         for(var q:questions) texts.add(q.path("query").asString());
-        var all=LocalModels.embed(texts);
+        var all=LocalModels.embed(runtime.toRealPath(), texts);
         int index=docs.size(),total=0;
         int[] hits=new int[3];
         for(var q:questions) {

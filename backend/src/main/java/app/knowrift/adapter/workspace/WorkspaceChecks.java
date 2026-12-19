@@ -193,9 +193,9 @@ final class WorkspaceChecks implements Checks {
                 JOIN material_import_task t USING(project_id,revision_id)
                 JOIN material_fragment f USING(project_id,revision_id)
                 JOIN material_fragment_text b USING(project_id,revision_id,fragment_id)
-                WHERE s.project_id=? AND s.scope_ref=? AND r.state='READY' AND t.state='SUCCEEDED'
+                WHERE s.project_id=? AND s.scope_ref=? AND r.state='READY' AND (t.state='SUCCEEDED' OR (? AND t.state='PARTIAL' AND t.reason LIKE 'MARKDOWN_IMAGE_GAPS:%'))
                 ORDER BY m.ordinal,b.ordinal
-                """, project, scopeRef); var rows = stmt.executeQuery()) {
+                """, project, scopeRef,live); var rows = stmt.executeQuery()) {
             var sources = new java.util.ArrayList<Source>();
             var documents = new java.util.LinkedHashMap<String,ImportFiles.Parsed>();
             int verifiedFragments = 0;
@@ -213,10 +213,11 @@ final class WorkspaceChecks implements Checks {
                 var body = parsed.text().substring(part.start(), part.end());
                 var excerpt = parsed.fragments().size() == 1 ? parsed.text() : body.stripTrailing();
                 var locator = JSON.readTree(rows.getString(12));
-                if ((live ? !excerpt.isBlank() && parsed.reason() == null
+                if ((live ? !excerpt.isBlank() && (parsed.reason() == null
+                              || MarkdownImages.VERSION.equals(rows.getString(5)) || parsed.reason().startsWith("IMAGE_REFERENCES_UNPROCESSED:"))
                           : FIXTURE.equals(parsed.text().replace("\r\n", "\n").stripTrailing()))
                         && rows.getString(3).equals(rows.getString(4))
-                        && ("markdown-v1".equals(rows.getString(5)) || live && "mineru-4.3".equals(rows.getString(5)))
+                        && ("markdown-v1".equals(rows.getString(5)) || live && List.of("mineru-4.3",MarkdownImages.VERSION).contains(rows.getString(5)))
                         && rows.getString(5).equals(rows.getString(6))
                         && ImportFiles.sha(body.getBytes(StandardCharsets.UTF_8)).equals(rows.getString(8))
                         && ("f" + (ordinal + 1)).equals(rows.getString(7))

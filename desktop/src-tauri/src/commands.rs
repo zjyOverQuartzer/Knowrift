@@ -17,7 +17,7 @@ pub fn retry_core(state: tauri::State<'_, crate::core::Workspace>) {
 
 type Workspace = crate::core::Workspace;
 use crate::core::materials;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 async fn run_material<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -71,6 +71,55 @@ pub async fn read_import_task(
 ) -> Result<Value, String> {
     let core = state.client()?;
     run_material(move || materials::task(&core, &project_id, &task_id)).await
+}
+
+#[tauri::command]
+pub async fn cancel_material_import(
+    state: tauri::State<'_, Workspace>, project_id: String, revision_id: String,
+) -> Result<Value, String> {
+    let core = state.client()?;
+    run_material(move || core.material_request(
+        &["projects", &project_id, "materials", &revision_id, "cancel"], &[], Some(json!({}))
+    )).await
+}
+
+#[tauri::command]
+pub async fn read_file_detail(state: tauri::State<'_, Workspace>, project_id: String, revision_id: String) -> Result<Value,String> {
+    let core=state.client()?;
+    run_material(move || materials::file_detail(&core,&project_id,&revision_id)).await
+}
+
+#[tauri::command]
+pub async fn read_markdown_images(state: tauri::State<'_, Workspace>, project_id: String, revision_id: String, image: Option<String>) -> Result<Value,String> {
+    let core=state.client()?;
+    run_material(move || materials::markdown_images(&core,&project_id,&revision_id,image.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn read_file_parsed(state: tauri::State<'_, Workspace>, project_id: String, revision_id: String, page: Option<String>) -> Result<Value,String> {
+    let core=state.client()?;
+    run_material(move || materials::parsed(&core,&project_id,&revision_id,page.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn read_file_markdown_source(state: tauri::State<'_, Workspace>, project_id: String, revision_id: String, offset: u32) -> Result<Value,String> {
+    let core=state.client()?;
+    run_material(move || materials::markdown_source(&core,&project_id,&revision_id,offset)).await
+}
+
+#[tauri::command]
+pub async fn open_file_source(state: tauri::State<'_, Workspace>, project_id: String, revision_id: String) -> Result<(),String> {
+    let core=state.client()?;
+    let workspace=state.directory().to_owned();
+    run_material(move || materials::open_document(&core,&workspace,&project_id,&revision_id)).await
+}
+
+#[tauri::command]
+pub async fn render_material_pdf_page(state: tauri::State<'_, Workspace>, project_id: String, revision_id: String, page: u32) -> Result<tauri::ipc::Response, String> {
+    let core = state.client()?;
+    let workspace = state.directory().to_owned();
+    run_material(move || materials::render_pdf_page(&core, &workspace, &project_id, &revision_id, page))
+        .await.map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]
@@ -253,6 +302,11 @@ mod tests {
                 "allow-read-import-task",
                 "allow-select-material-scope",
                 "allow-read-material-original",
+                "allow-read-file-detail", "allow-read-markdown-images", "allow-cancel-material-import",
+                "allow-read-file-parsed",
+                "allow-read-file-markdown-source",
+                "allow-open-file-source",
+                "allow-render-material-pdf-page",
         "allow-search-materials",
                 "allow-start-check",
                 "allow-read-check",

@@ -27,16 +27,24 @@ final class WorkspaceMaterials implements Materials {
     private final ScheduledExecutorService worker;
     private final Map<String, Integer> retryCounts = new LinkedHashMap<>();
     private long lastQueueRow;
+    private volatile Job runningJob;
+    private final Object workerState = new Object();
+    private Thread runningThread;
+    private boolean cancelSignalled;
+    private static final String CANCEL_REQUESTED = "IMPORT_CANCEL_REQUESTED";
+    private static final String CANCELLED = "IMPORT_CANCELLED";
 
     WorkspaceMaterials(WorkspaceDatabase db, Path path, String instance, String token) {
         this.db = db;
         this.index=new LocalIndex(db,path);
         this.files = new ImportFiles(path, instance, token, JSON);
         try {
+            LocalModels.recover(path);
             files.recover(new java.util.HashSet<>(read(c -> list(c, "SELECT revision_id FROM material_import_task"))));
         } catch (IOException | Rejected unavailable) {
             System.err.println("KNOWRIFT_MATERIAL_INVENTORY_UNAVAILABLE");
         }
+        write((c, now) -> update(c, "UPDATE material_import_task SET state='FAILED',reason=? WHERE state='QUEUED' AND reason=?", CANCELLED, CANCEL_REQUESTED));
         worker = Executors.newSingleThreadScheduledExecutor();
         worker.scheduleWithFixedDelay(this::processQueued, 0, 250, TimeUnit.MILLISECONDS);
     }
@@ -87,7 +95,9 @@ final class WorkspaceMaterials implements Materials {
                     }
                     try {
                         files.persist(revision, bytes);
+                        files.persistImages(revision,choice.fileRef(),manifest);
                     } catch (IOException failed) {
+                        files.discardManaged(revision);
                         item.put("reason", "MANAGED_COPY_UNAVAILABLE");
                         continue;
                     }
@@ -116,7 +126,7 @@ final class WorkspaceMaterials implements Materials {
             activeJob = read(c -> {
                 try (var q = query(c, """
                         SELECT task_id,project_id,revision_id,byte_count,source_hash,rowid,display_name FROM material_import_task
-                        WHERE state='QUEUED' AND rowid>? ORDER BY rowid LIMIT 1
+                        WHERE state='QUEUED' AND reason IS NULL AND rowid>? ORDER BY rowid LIMIT 1
                         """, lastQueueRow); var row = q.executeQuery()) {
                     return row.next() ? new Job(row.getString(1), row.getString(2), row.getString(3),
                             row.getInt(4), row.getString(5), row.getLong(6), row.getString(7)) : null;
@@ -127,6 +137,11 @@ final class WorkspaceMaterials implements Materials {
                 return;
             }
             var current = activeJob;
+            synchronized (workerState) {
+                runningJob = current;
+                runningThread = Thread.currentThread();
+            }
+            if (read(c -> first(c, "SELECT task_id FROM material_import_task WHERE task_id=? AND state='QUEUED' AND reason IS NULL", current.task)) == null) return;
             lastQueueRow = current.row;
             if (retryCounts.getOrDefault(current.task, 0) >= 3) {
                 failJob(current);
@@ -134,10 +149,16 @@ final class WorkspaceMaterials implements Materials {
                 return;
             }
             ImportFiles.Parsed parsed;
+            int originalLength = Integer.MAX_VALUE;
             try {
                 var bytes = files.readManaged(current.revision, current.size, current.hash);
                 try {
-                    parsed = LocalModels.parse(current.name, bytes);
+                    parsed = LocalModels.parse(db.workspaceDirectory(), current.name, bytes);
+                    if (!LocalModels.document(current.name) && parsed.reason()!=null) {
+                        var original=parsed;
+                        parsed=MarkdownImages.recognize(db.workspaceDirectory(),original,files.readImages(current.revision));
+                        if (!original.text().equals(parsed.text())) originalLength=original.text().length();
+                    }
                 } catch (IOException model) {
                     if (!LocalModels.document(current.name)) throw model;
                     parsed = new ImportFiles.Parsed("",List.of(),"MINERU_UNAVAILABLE");
@@ -148,14 +169,16 @@ final class WorkspaceMaterials implements Materials {
                 parsed = new ImportFiles.Parsed("", List.of(), "MANAGED_COPY_MISMATCH");
             }
             var published = parsed;
+            var originalEnd = originalLength;
+            var hasOcr = originalEnd != Integer.MAX_VALUE;
             write((c, now) -> {
                 var job = current;
-                if (!"QUEUED".equals(first(c, "SELECT state FROM material_import_task WHERE task_id=?", job.task))) {
+                if (first(c, "SELECT task_id FROM material_import_task WHERE task_id=? AND state='QUEUED' AND reason IS NULL", job.task) == null) {
                     return null;
                 }
                 var state = "FAILED";
                 if (!published.fragments().isEmpty()) {
-                    var version = LocalModels.document(job.name) ? "mineru-4.3" : "markdown-v1";
+                    var version = LocalModels.document(job.name) ? "mineru-4.3" : hasOcr ? MarkdownImages.VERSION : "markdown-v1";
                     update(c, """
                             INSERT INTO material_revision(project_id,revision_id,document_id,source_version,
                                 parse_version,chunk_version,scope_hash,fragment_count) VALUES (?,?,?,?,?,?,?,?)
@@ -166,14 +189,20 @@ final class WorkspaceMaterials implements Materials {
                     for (var fragment : published.fragments()) {
                         var fragmentId = "f" + (ordinal + 1);
                         var headings = java.util.Arrays.stream(fragment.headings()).filter(java.util.Objects::nonNull).toList();
-                        var locator = JSON.writeValueAsString(Map.of("start", fragment.start(), "end", fragment.end(),
+                        var location = new LinkedHashMap<String,Object>(Map.of("start", fragment.start(), "end", fragment.end(),
                                 "lineStart", fragment.lineStart(), "lineEnd", fragment.lineEnd(), "titles", headings));
+                        if (fragment.start() >= originalEnd && !headings.isEmpty()) {
+                            var heading = headings.get(0);
+                            var image = MarkdownImages.origin(published.text().substring(heading.start(), heading.end()));
+                            if (image != null) location.put("imageOrigin",image);
+                        }
+                        var locator = JSON.writeValueAsString(location);
                         var body = published.text().substring(fragment.start(), fragment.end());
                         update(c, "INSERT INTO material_fragment VALUES (?,?,?,?,?,?)", job.project, job.revision,
                                 fragmentId, locator, ImportFiles.sha(body.getBytes(StandardCharsets.UTF_8)), fragmentId);
                         update(c, "INSERT INTO material_fragment_text VALUES (?,?,?,?,?,?,?,?)", job.project,
                                 job.revision, fragmentId, ordinal++, "[]",
-                                fragment.lineStart(), fragment.lineEnd(), ordinal==1 && LocalModels.document(job.name) ? published.text() : "");
+                                fragment.lineStart(), fragment.lineEnd(), ordinal==1 && (hasOcr || LocalModels.document(job.name)) ? published.text() : "");
                     }
                     update(c, "UPDATE material_revision SET state='READY' WHERE project_id=? AND revision_id=?",
                             job.project, job.revision);
@@ -186,13 +215,51 @@ final class WorkspaceMaterials implements Materials {
             retryCounts.remove(current.task);
         } catch (RuntimeException unavailable) {
             if (activeJob != null) retryCounts.compute(activeJob.task, (key, retries) -> retries == null ? 1 : Math.min(retries + 1, 3));
+        } finally {
+            synchronized (workerState) {
+                cancelSignalled = false;
+                runningThread = null;
+                runningJob = null;
+                Thread.interrupted();
+            }
+            if (activeJob != null) {
+                try { finishCancellation(activeJob.task); }
+                catch (RuntimeException unavailable) {
+                    System.err.println("KNOWRIFT_IMPORT_CANCEL_FINALIZE_FAILED");
+                }
+            }
         }
+    }
+
+    @Override
+    public Result cancelImport(String project, String revision) {
+        var task = write((c, now) -> {
+            var id = first(c, "SELECT task_id FROM material_import_task WHERE project_id=? AND revision_id=?", project, revision);
+            if (id == null) throw missing();
+            update(c, "UPDATE material_import_task SET reason=? WHERE task_id=? AND state='QUEUED' AND reason IS NULL", CANCEL_REQUESTED, id);
+            return id;
+        });
+        synchronized (workerState) {
+            if (runningJob != null && task.equals(runningJob.task)) {
+                if (!cancelSignalled && CANCEL_REQUESTED.equals(read(c -> first(c, "SELECT reason FROM material_import_task WHERE task_id=?", task)))) {
+                    cancelSignalled = true;
+                    runningThread.interrupt();
+                }
+            } else {
+                finishCancellation(task);
+            }
+        }
+        return new Result(200, fileDetail(project, revision));
+    }
+
+    private void finishCancellation(String task) {
+        write((c, now) -> update(c, "UPDATE material_import_task SET state='FAILED',reason=? WHERE task_id=? AND state='QUEUED' AND reason=?", CANCELLED, task, CANCEL_REQUESTED));
     }
 
     private void failJob(Job job) {
         write((c, now) -> update(c, """
                 UPDATE material_import_task SET state='FAILED',reason='PROCESSING_UNAVAILABLE'
-                WHERE task_id=? AND state='QUEUED'
+                WHERE task_id=? AND state='QUEUED' AND reason IS NULL
                 """, job.task));
     }
 
@@ -272,7 +339,7 @@ final class WorkspaceMaterials implements Materials {
                     var body = original.substring(start, end);
                     if (!ImportFiles.sha(body.getBytes(StandardCharsets.UTF_8)).equals(rows.getString(7))) throw unavailable();
                     docs.add(new SearchDoc(rows.getString(1), rows.getString(4), rows.getString(5),
-                            rows.getInt(8), rows.getInt(9), body, Map.of(),0));
+                            rows.getInt(8), rows.getInt(9), body, Map.of(),0, imageOrigin(locator)));
                 }
             } catch (IOException | tools.jackson.core.JacksonException damaged) {
                 throw unavailable();
@@ -285,7 +352,7 @@ final class WorkspaceMaterials implements Materials {
         for (var group:documents.entrySet()) {
             for(var data:index.keywords(project,group.getKey(),group.getValue())) {
                 var doc=snapshot.get(docs.size());
-                docs.add(new SearchDoc(doc.revision,doc.name,doc.fragment,doc.lineStart,doc.lineEnd,doc.body,data.tf(),data.length()));
+                docs.add(new SearchDoc(doc.revision,doc.name,doc.fragment,doc.lineStart,doc.lineEnd,doc.body,data.tf(),data.length(),doc.imageOrigin));
             }
         }
         var result = rank(project,documents,docs,text,terms,scopeVersion,limit);
@@ -348,8 +415,10 @@ final class WorkspaceMaterials implements Materials {
                     .limit(Math.min(limit,5)).map(entry -> {
                         var doc=entry.getKey();
                         String snippet=doc.body.length()<=500?doc.body:doc.body.substring(0,prefixLength(doc.body,0,500));
-                        return Map.of("revisionId",doc.revision,"displayName",doc.name,"fragmentId",doc.fragment,
-                                "lineStart",doc.lineStart,"lineEnd",doc.lineEnd,"snippet",snippet,"score",entry.getValue(),"engine",engine);
+                        var result = new LinkedHashMap<String,Object>(Map.of("revisionId",doc.revision,"displayName",doc.name,"fragmentId",doc.fragment,
+                                "lineStart",doc.lineStart,"lineEnd",doc.lineEnd,"snippet",snippet,"score",entry.getValue(),"engine",engine));
+                        if (doc.imageOrigin != null) result.put("imageOrigin",doc.imageOrigin);
+                        return result;
                     }).toList();
             return Map.of("scopeVersion",scopeVersion,"mode",hybrid?"HYBRID":"KEYWORD_ONLY","engine",engine,
                     "results",results,"gaps",gaps);
@@ -453,20 +522,91 @@ final class WorkspaceMaterials implements Materials {
     }
 
     @Override
+    public FileDetail fileDetail(String project, String revision) {
+        return read(c -> fileDetail(c,project,revision));
+    }
+
+    private FileDetail fileDetail(Connection c, String project, String revision) throws SQLException {
+        try (var q = query(c, """
+                SELECT display_name,state,reason,byte_count,source_hash FROM material_import_task
+                WHERE project_id=? AND revision_id=?
+                """, project, revision); var row = q.executeQuery()) {
+            if (!row.next()) throw missing();
+            var name = row.getString(1);
+            var state = row.getString(2);
+            var active = runningJob;
+            var stage = "QUEUED".equals(state) && active != null && project.equals(active.project)
+                    && revision.equals(active.revision) ? "PROCESSING" : state;
+            var extension = name.substring(name.lastIndexOf('.')+1).toLowerCase(java.util.Locale.ROOT);
+            return new FileDetail(revision,name,state,stage,row.getString(3),extension,row.getInt(4),row.getString(5));
+        }
+    }
+
+    @Override
+    public RawMarkdown readMarkdownSource(String project, String revision, int offset) {
+        return read(c -> {
+            var detail = fileDetail(c,project,revision);
+            if (!List.of("md","markdown").contains(detail.extension())) throw missing();
+            try {
+                var bytes=files.readManaged(revision,detail.byteCount(),detail.sourceHash());
+                var source=StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+                if (offset<0 || offset>source.length() || (offset<source.length() && Character.isLowSurrogate(source.charAt(offset)))) throw missing();
+                int end=offset+prefixLength(source,offset,24_000);
+                return new RawMarkdown(source.substring(offset,end),end<source.length()?end:null);
+            } catch (java.nio.charset.CharacterCodingException invalid) {
+                throw new Rejected(422,"INVALID_UTF8_MARKDOWN","EDIT");
+            } catch (IOException invalidCopy) {
+                throw unavailable();
+            }
+        });
+    }
+
+    @Override
+    public Object readMarkdownImages(String project, String revision, String image) {
+        return read(c -> {
+            var detail = fileDetail(c,project,revision);
+            if (!List.of("md","markdown").contains(detail.extension())) throw missing();
+            try {
+                var original=ImportFiles.parse(files.readManaged(revision,detail.byteCount(),detail.sourceHash()));
+                var assets=MarkdownImages.referenced(original,files.readImages(revision));
+                if (image == null) return MarkdownImages.statuses(assets,
+                        "QUEUED".equals(detail.state()) ? "QUEUED" : detail.reason());
+                var asset=assets.stream().filter(a -> image.equals(a.id())).findFirst().orElseThrow(WorkspaceMaterials::missing);
+                var preview=MarkdownImages.thumbnail(asset);
+                if (preview==null) throw missing();
+                return Map.of("jpeg",java.util.Base64.getEncoder().encodeToString(preview));
+            } catch (IOException invalidCopy) {
+                throw unavailable();
+            }
+        });
+    }
+
+    @Override
+    public Original readParsed(String project, String revision, String page) {
+        return readPreview(project,revision,null,null,page);
+    }
+
+    @Override
     public Original readOriginal(String project, String revision, long scopeVersion, String fragment, String page) {
+        return readPreview(project,revision,scopeVersion,fragment,page);
+    }
+
+    private Original readPreview(String project, String revision, Long scopeVersion, String fragment, String page) {
         var position = page == null ? new int[]{0, 0} : java.util.Arrays.stream(page.split("-", -1))
                 .mapToInt(Integer::parseInt).toArray();
         return read(c -> {
-            if (version(c, project) != scopeVersion) throw stale();
+            if (scopeVersion != null && version(c, project) != scopeVersion) throw stale();
             String displayName;
             String source;
             String reason;
             try (var q = query(c, """
                     SELECT t.display_name,t.byte_count,t.source_hash,t.reason FROM material_import_task t
-                    JOIN material_project_scope_member m USING(project_id,revision_id)
                     JOIN material_revision r USING(project_id,revision_id)
-                    WHERE t.project_id=? AND t.revision_id=? AND m.scope_version=? AND r.state='READY'
-                    """, project, revision, scopeVersion); var row = q.executeQuery()) {
+                    WHERE t.project_id=? AND t.revision_id=? AND r.state='READY'
+                      AND (? IS NULL OR EXISTS (
+                          SELECT 1 FROM material_project_scope_member m WHERE m.project_id=t.project_id
+                            AND m.revision_id=t.revision_id AND m.scope_version=?))
+                    """, project, revision, scopeVersion, scopeVersion); var row = q.executeQuery()) {
                 if (!row.next()) throw missing();
                 displayName = row.getString(1);
                 reason = row.getString(4);
@@ -510,7 +650,7 @@ final class WorkspaceMaterials implements Materials {
                     var shownHeadings = previewHeadings(source, locator.path("titles"), rows.getString(2));
                     int end = offset + prefixLength(original, offset, budget);
                     fragments.add(new Fragment(rows.getString(1), shownHeadings, lineStart, lineEnd,
-                            original.substring(offset, end)));
+                            original.substring(offset, end), imageOrigin(locator)));
                     budget -= end - offset;
                     if (end < original.length()) {
                         next = ordinal + "-" + end;
@@ -523,12 +663,18 @@ final class WorkspaceMaterials implements Materials {
         });
     }
 
+    private static ImageOrigin imageOrigin(tools.jackson.databind.JsonNode locator) {
+        var origin=locator.path("imageOrigin");
+        int line=origin.path("line").asInt(), index=origin.path("index").asInt();
+        return line>0 && index>0 ? new ImageOrigin(line,index) : null;
+    }
+
     static String content(Connection c, ImportFiles files, String project, String revision, int size, String hash)
             throws SQLException, IOException {
         var bytes=files.readManaged(revision,size,hash);
         var text=first(c,"""
                 SELECT b.body FROM material_fragment_text b JOIN material_revision r USING(project_id,revision_id)
-                WHERE b.project_id=? AND b.revision_id=? AND b.ordinal=0 AND r.parse_version='mineru-4.3'
+                WHERE b.project_id=? AND b.revision_id=? AND b.ordinal=0 AND r.parse_version IN ('mineru-4.3','markdown-ocr-v1')
                 """,project,revision);
         return text==null ? ImportFiles.decode(bytes) : text;
     }
@@ -666,5 +812,10 @@ final class WorkspaceMaterials implements Materials {
 
     private record Job(String task, String project, String revision, int size, String hash, long row,String name) {}
     record SearchDoc(String revision, String name, String fragment, int lineStart, int lineEnd,
-                             String body, Map<String,Integer> tf, int length) {}
+                             String body, Map<String,Integer> tf, int length, ImageOrigin imageOrigin) {
+        SearchDoc(String revision, String name, String fragment, int lineStart, int lineEnd,
+                  String body, Map<String,Integer> tf, int length) {
+            this(revision,name,fragment,lineStart,lineEnd,body,tf,length,null);
+        }
+    }
 }

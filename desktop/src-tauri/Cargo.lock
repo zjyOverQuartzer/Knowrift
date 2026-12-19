@@ -1503,12 +1503,16 @@ dependencies = [
 name = "knowrift"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "getrandom 0.4.4",
+ "percent-encoding",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

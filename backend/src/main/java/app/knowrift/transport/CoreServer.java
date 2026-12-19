@@ -415,6 +415,10 @@ public final class CoreServer implements AutoCloseable {
                     field(body, "projectId"), List.copyOf(choices), field(body, "preference")));
         }
         var segments = path.split("/", -1);
+        if (segments.length == 7 && segments[2].equals("projects") && segments[4].equals("materials") && segments[6].equals("cancel")) {
+            fields(body, "requestId");
+            return materials.cancelImport(identifier(decode(segments[3])), identifier(decode(segments[5])));
+        }
         if (segments.length == 5 && segments[2].equals("projects") && segments[4].equals("scope")) {
             var edit=body.path("graphEdit");
             if(edit.isMissingNode()) fields(body, "requestId", "idempotencyKey", "projectId", "expectedScopeVersion", "materialRevisionIds");
@@ -468,6 +472,33 @@ public final class CoreServer implements AutoCloseable {
                 if (segments.length == 5) {
                     only(query);
                     return materials.listMaterials(project);
+                }
+                if (segments.length == 7) {
+                    var revision = identifier(decode(segments[5]));
+                    return switch (segments[6]) {
+                        case "detail" -> {
+                            only(query);
+                            yield materials.fileDetail(project,revision);
+                        }
+                        case "parsed" -> {
+                            only(query,"page");
+                            var page=query.get("page");
+                            if (page!=null && !page.matches("[0-9]{1,8}-[0-9]{1,8}")) throw invalid();
+                            yield materials.readParsed(project,revision,page);
+                        }
+                        case "markdown-images" -> {
+                            only(query,"image");
+                            var image=query.get("image");
+                            if (image!=null && !image.matches("[1-9][0-9]{0,7}-[1-9][0-9]?")) throw invalid();
+                            yield materials.readMarkdownImages(project,revision,image);
+                        }
+                        case "markdown-source" -> {
+                            only(query,"offset");
+                            int offset=query.containsKey("offset")?Math.toIntExact(number(query.get("offset"))):0;
+                            yield materials.readMarkdownSource(project,revision,offset);
+                        }
+                        default -> throw missing();
+                    };
                 }
                 if (segments.length == 6) {
                     only(query, "scopeVersion", "fragmentId", "page");
