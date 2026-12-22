@@ -25,10 +25,11 @@ if ($VerifyHybrid) {
                 $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and $_.Current.Name -like '*检索词*'
             } | Select-Object -First 1
         } 'search field'
+        Select-KnowriftSearchMode '混合检索'
         $queryField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('地址空间')
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '搜索' } 'search submit')
         $null = Wait-KnowriftUi { Find-KnowriftText '结果绑定范围版本' } 'search response' 310
-        $result.hybrid = if (Find-KnowriftText '仅关键词检索') { 'KEYWORD_ONLY' } elseif (Find-KnowriftText 'BM25 + BGE-M3') { 'HYBRID' } else { 'UNKNOWN' }
+        $result.hybrid = if (Find-KnowriftText '关键词检索 · BM25 ·') { 'KEYWORD_ONLY' } elseif (Find-KnowriftText 'BM25 + BGE-M3') { 'HYBRID' } else { 'UNKNOWN' }
         if ($ExpectKeywordOnly) {
             if ($result.hybrid -ne 'KEYWORD_ONLY') { throw 'Expected keyword-only search fallback' }
             $null = Wait-KnowriftUi { Find-KnowriftText '本地向量模型不可用，仅显示关键词结果' } 'degradation gap notice' 3
@@ -120,6 +121,7 @@ if ($VerifyEvidenceDuringPractice) {
     } 'select graph topic during practice')
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '打开资料原文' } 'open evidence during practice')
     $null = Wait-KnowriftUi { Find-KnowriftButton '关闭原文' } 'central evidence reader'
+    $null = Wait-KnowriftUi { Find-KnowriftText '导入时保留的 Markdown 原始文本。' } 'topic opens the Markdown source instead of the first fragment'
     if (Find-KnowriftAnswer) { throw 'Practice editor should be hidden during preview' }
     Save-KnowriftScreen '03-practice-evidence.png'
     Invoke-KnowriftButton (Find-KnowriftButton '关闭原文')

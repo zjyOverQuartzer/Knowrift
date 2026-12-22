@@ -321,10 +321,17 @@ try {
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '返回项目' } 'exit completed check')
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存并退出' } 'confirm save')
         $null = Wait-KnowriftUi { Find-KnowriftButton '历史记录' } 'saved project opened'
+        if ($VerifyProjectOutput) {
+            $latestOutput = Join-Path $projectOutput '学习总结.md'
+            $null = Wait-KnowriftUi { Test-Path -LiteralPath $latestOutput -PathType Leaf } 'automatic Markdown export'
+        }
         Stop-KnowriftDesktop
         Start-KnowriftDesktop
         $result.restartedProcessId = $script:app.Id
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton $project } 'reopen persisted project')
+        if ($VerifyProjectOutput) {
+            $null = Wait-KnowriftUi { Find-KnowriftButton '打开知隙输出' } 'folder binding survives restart'
+        }
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '历史记录' } 'open history')
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '只读查看' } 'open finished savepoint')
         Wait-CheckText $firstAnswer 'first saved answer after restart'
@@ -354,12 +361,38 @@ try {
             $edited = $generated.TrimEnd() + [Environment]::NewLine + [Environment]::NewLine + '演示编辑记录 KN-721'
             (Find-KnowriftSummary).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($edited)
             Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存总结' } 'save edited Markdown')
-            Wait-CheckText '总结已保存在本机' 'summary edit confirmed'
+            if ($VerifyProjectOutput) {
+                Wait-CheckText '总结已写入项目的「知隙输出」' 'summary edit exported'
+                $null = Wait-KnowriftUi { (Get-Content -LiteralPath $latestOutput -Raw -Encoding utf8).Contains('演示编辑记录 KN-721') } 'updated project Markdown'
+                $exportFolder = Join-Path $projectOutput '导出'
+                $latestHash = (Get-FileHash -LiteralPath $latestOutput).Hash
+                $matchingVersion = @(Get-ChildItem -LiteralPath $exportFolder -Filter '*-v2.md' | Where-Object { (Get-FileHash -LiteralPath $_.FullName).Hash -eq $latestHash })
+                if ($matchingVersion.Count -ne 1) { throw 'Missing matching version 2 export' }
+                $versionOne = $matchingVersion[0].FullName -replace '-v2\.md$', '-v1.md'
+                if (!(Test-Path -LiteralPath $versionOne -PathType Leaf)) { throw 'Missing original version of the same savepoint' }
+                if ((Get-FileHash -LiteralPath (Join-Path $projectFolder '原有资料.md')).Hash -ne $originalHash) { throw 'Original changed' }
+                $result.steps += 'Selected a Windows folder, auto-exported Markdown, retained the binding after restart and wrote the edit without modifying the original.'
+            } else {
+                Wait-CheckText '总结已保存在本机' 'summary edit confirmed'
+            }
             Save-KnowriftScreen '08-edited-summary.png'
             Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '返回项目' } 'return from history')
             Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '历史记录' } 'open history again')
             Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '只读查看' } 'reopen edited savepoint')
             $null = Wait-KnowriftUi { (Read-KnowriftSummary) -like '*演示编辑记录 KN-721*' } 'edited summary reloaded'
+            if ($VerifyProjectOutput) {
+                $externalText = '合成外部改稿，必须保留'
+                [IO.File]::WriteAllText($latestOutput,$externalText,[Text.UTF8Encoding]::new($false))
+                $secondEdit = $edited + [Environment]::NewLine + '演示编辑记录 KN-722'
+                (Find-KnowriftSummary).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($secondEdit)
+                Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存总结' } 'save second edited Markdown')
+                Wait-CheckText '已保留你修改的「学习总结.md」' 'external edit preserved'
+                if ((Get-Content -LiteralPath $latestOutput -Raw -Encoding utf8) -ne $externalText) { throw 'External edit was overwritten' }
+                $versionThree = $matchingVersion[0].FullName -replace '-v2\.md$', '-v3.md'
+                if (!(Get-Content -LiteralPath $versionThree -Raw -Encoding utf8).Contains('演示编辑记录 KN-722')) { throw 'Missing version 3 contents' }
+                Save-KnowriftScreen '09-preserved-external-summary.png'
+                $result.steps += 'Preserved the externally edited latest file and wrote the new in-app edit to version 3.'
+            }
             $result.steps += 'Generated local Markdown with both original answers, saved an edit, and reopened it from history.'
         }
         Save-KnowriftScreen '06-finished-savepoint-history.png'
@@ -382,8 +415,9 @@ try {
             throw 'The managed Markdown copy differs from the imported demo sample'
         }
         $result.materialCopy = $copies[0]
+        $editMarker = if ($VerifyProjectOutput) { '*演示编辑记录 KN-722*' } else { '*演示编辑记录 KN-721*' }
         $storedEdits = @(Get-ChildItem -LiteralPath $workspace -Recurse -File -Filter '*.md' | Where-Object {
-            (Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8) -like '*演示编辑记录 KN-721*'
+            (Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8) -like $editMarker
         })
         if ($storedEdits.Count -ne 1) { throw 'Expected one managed Markdown file with the persisted edit' }
         $result.editedMarkdown = Get-FileHash -LiteralPath $storedEdits[0].FullName -Algorithm SHA256

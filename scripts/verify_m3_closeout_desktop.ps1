@@ -34,6 +34,7 @@ function Search-M3([string]$Query,[string]$Expected,[int]$ScopeVersion) {
             $_.Current.Name -match '检索词|输入要查找的概念'
         } | Select-Object -First 1
     } 'search field'
+    Select-KnowriftSearchMode '混合检索'
     $input.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '搜索' } 'search action')
     $null = Wait-KnowriftUi {

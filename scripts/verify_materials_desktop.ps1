@@ -6,7 +6,10 @@ param(
     [switch]$EvaluationRun,
     [switch]$SaveAndHistory,
     [switch]$VerifySummary,
+    [switch]$VerifyProjectOutput,
     [switch]$VerifyFileDetails,
+    [switch]$VerifyMarkdownRendering,
+    [switch]$VerifySearchModes,
     [switch]$VerifyExternalDocuments,
     [switch]$VerifyM3Closeout,
     [switch]$VerifyMarkdownImages,
@@ -14,6 +17,8 @@ param(
     [switch]$VerifyWorkspace,
     [switch]$VerifySidebar,
     [switch]$VerifyDeepSeekSynthetic,
+    [switch]$VerifySemanticPractice,
+    [switch]$VerifyJdbcExcerpt,
     [switch]$VerifyLongPracticeFixture,
     [switch]$VerifyLongPracticeApprovedSections,
     [string]$ReplayApprovedLongRun,
@@ -82,9 +87,13 @@ $second = Join-Path (New-Item -ItemType Directory -Path (Join-Path $root 'source
 $utf8 = [Text.UTF8Encoding]::new($false)
 [IO.File]::WriteAllLines($first, [string[]]@('# Alpha','','## 证据定位','ALPHA-ONLY-314','# 长行', ('x' * 26000 + 'PAGE-END-705')), $utf8)
 [IO.File]::WriteAllLines($second, [string[]]@('# Beta','BETA-ONLY-926','![remote](https://example.invalid/untouched.png)'), $utf8)
+if ($VerifySearchModes) {
+    [IO.File]::WriteAllLines($first,[string[]]@('# JDBC','数据库连接池可复用数据库连接。','## 查询','PreparedStatement 用于执行参数化查询。'),$utf8)
+}
 $originalFixture = $env:KNOWRIFT_DEV_CHECK_FIXTURE
 $originalFaults = $env:KNOWRIFT_DEV_ANSWER_FAULTS
 $originalEvaluationFaults = $env:KNOWRIFT_DEV_EVALUATION_FAULTS
+if ($VerifyProjectOutput) { $VerifySummary = $true; $SaveAndHistory = $true }
 if ($VerifyHints) { $VerifyLocalFeedback = $true; $VerifySummary = $true; $SaveAndHistory = $true }
 if ($VerifyGraphRetest) { $VerifyLocalFeedback = $true; $EvaluationRun = $true }
 if ($SaveAfterEvaluation) { $EvaluationRun = $true; $VerifyLocalFeedback = $true }
@@ -115,7 +124,7 @@ function Get-SyntheticBudget {
 function Wait-SyntheticModel ([scriptblock]$Check, [string]$Label) {
     Wait-KnowriftUi {
         $failure = Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
-            $_.Current.Name -match '拒绝鉴权|账户余额不足|DeepSeek 拒绝了|DeepSeek 限制|超时|无法连接 DeepSeek|未通过格式|未能应用|未能确认结果|本步没有完成|剩余预算不足'
+            $_.Current.Name -match '拒绝鉴权|账户余额不足|DeepSeek 拒绝了|DeepSeek 限制|等待 DeepSeek 响应超时|无法连接 DeepSeek|未通过格式|未能应用|未能确认结果|本步没有完成|剩余预算不足|已跳过一条未通过检查|设为当前，然后重试'
         } | Select-Object -First 1
         if ($failure) { throw $failure.Current.Name }
         & $Check
@@ -245,13 +254,63 @@ function Confirm-KnowriftOriginal ([string]$Image) {
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '查看原文' } 'open original')
     $null = Wait-KnowriftUi { Find-KnowriftText 'ALPHA-ONLY-314' } 'original text'
     $null = Wait-KnowriftUi { Find-KnowriftText 'Alpha / 证据定位 · 第 3–4 行' } 'heading and line range'
+    if ($VerifyMarkdownRendering) {
+        $null = Wait-KnowriftUi {
+            Get-KnowriftElements (Get-KnowriftWindow) | Where-Object { $_.Current.Name -eq '证据定位' } | Select-Object -First 1
+        } 'rendered Markdown heading'
+        if (Find-KnowriftText '## 证据定位') { throw 'Raw Markdown heading found in the reader' }
+    }
     if (Find-KnowriftText 'BETA-ONLY-926') { throw 'B appeared in A original' }
     Save-KnowriftScreen $Image
+}
+
+function Select-KnowriftSearchMode ([string]$Name) {
+    $radio = Wait-KnowriftUi {
+        Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+            $_.Current.ControlType.ProgrammaticName -eq 'ControlType.RadioButton' -and $_.Current.Name -eq $Name
+        } | Select-Object -First 1
+    } "search mode $Name"
+    $radio.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+}
+
+function Test-KnowriftSearchModes {
+    $field = Wait-KnowriftUi {
+        Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
+            $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and $_.Current.Name -eq '检索词'
+        } | Select-Object -First 1
+    } 'query field'
+    $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('数据库')
+    $modes = [ordered]@{'关键词检索'='BM25';'混合检索'='BM25 + BGE-M3';'语义检索'='BGE-M3'}
+    foreach ($mode in $modes.Keys) {
+        if ($mode -ne '关键词检索') { Select-KnowriftSearchMode $mode }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '搜索' } "submit $mode")
+        $null = Wait-KnowriftUi { Find-KnowriftText "$mode · $($modes[$mode]) · 结果绑定范围版本 1" } "$mode results" 180
+        $timer.Stop()
+        $null = Wait-KnowriftUi { Find-KnowriftButton '回看原文位置' } "$mode result citation"
+        $result.steps += @{ mode=$mode; elapsedMs=$timer.ElapsedMilliseconds }
+        Save-KnowriftScreen "search-$($result.steps.Count).png"
+    }
+    Select-KnowriftSearchMode '关键词检索'
+    $field = Wait-KnowriftUi {
+        Get-KnowriftElements (Get-KnowriftWindow) | Where-Object { $_.Current.Name -eq '检索词' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' } | Select-Object -First 1
+    } 'query field'
+    $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('PreparedStatement')
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '搜索' } 'second keyword search')
+    $null = Wait-KnowriftUi { Find-KnowriftText '关键词检索 · BM25 · 结果绑定范围版本 1' } 'second keyword results'
+    $timer.Stop()
+    $null = Wait-KnowriftUi { Find-KnowriftButton '回看原文位置' } 'second keyword citation'
+    $result.steps += @{mode='关键词检索'; query='PreparedStatement'; elapsedMs=$timer.ElapsedMilliseconds}
 }
 
 $originalLocalAppData = $env:LOCALAPPDATA
 $originalOfflineModelLog = $env:KNOWRIFT_OFFLINE_MODEL_LOG
 try {
+    if ($VerifyJdbcExcerpt -and (!$VerifySemanticPractice -or $env:KNOWRIFT_APPROVED_BATCH -ne 'desktop-jdbc-pool-excerpt-5cny')) {
+        throw 'JDBC excerpt requires its own approved semantic run'
+    }
+    if ($VerifySemanticPractice -and (!$VerifyDeepSeekSynthetic -or ($ResumeSyntheticRun -and !$VerifyJdbcExcerpt))) { throw 'Semantic verification requires a fresh synthetic run' }
     if ($ReplayApprovedLongRun) {
         if ($VerifyLongPracticeApprovedSections -or $VerifyDeepSeekSynthetic -or $DailyCheck -or $VerifyLongPracticeFixture) { throw 'Use an isolated read-only replay' }
         . (Join-Path $PSScriptRoot 'verify_long_practice_desktop.ps1')
@@ -276,18 +335,31 @@ try {
         $result.reservedBeforeMicroCny = Get-SyntheticBudget
     }
     if ($VerifyDeepSeekSynthetic) {
-        if ($env:KNOWRIFT_APPROVED_BATCH -ne 'desktop-stack-queue-5cny') { throw 'Paid synthetic run requires explicit authorization' }
+        if (!$VerifyJdbcExcerpt -and $env:KNOWRIFT_APPROVED_BATCH -ne 'desktop-stack-queue-5cny') { throw 'Paid synthetic run requires explicit authorization' }
         $result.reservedBeforeMicroCny = Get-SyntheticBudget
         if (!$VerifyCompletedSynthetic -and $result.reservedBeforeMicroCny -gt 4600000) { throw 'Remaining shared budget is less than 0.40 CNY' }
         if ($VerifyCompletedSynthetic -and !$ResumeSyntheticRun) { throw 'Completed run ID required' }
         $workspace = Join-Path ([IO.Path]::GetTempPath()) "Knowrift-DeepSeekSynthetic-$run"
-        $sample = Join-Path $root '合成栈与队列.md'
-        [IO.File]::WriteAllText($sample, "# 栈`n`n栈按后进先出的顺序取出元素。`n`n# 队列`n`n普通队列按先进先出的顺序取出元素。`n", $utf8)
+        if ($VerifyJdbcExcerpt) {
+            $note = 'D:/AMarkdown/myNotes/javaS/jdbc/jdbc.md'
+            $noteLines = Get-Content -LiteralPath $note -Encoding UTF8
+            if ($noteLines[104] -cne '## 数据库连接池简介' -or $noteLines[118] -notlike '连接池是在一开始*') { throw 'Approved source section changed' }
+            $excerpt = @(($noteLines[104..118]) | Where-Object { $_ -notmatch '^\s*(?:!\[|<img)' })
+            if ($excerpt -match '(?i)jdbc:|password|passwd|token|密钥|密码|!\[|<img|https?://') { throw 'Unexpected content in approved excerpt' }
+            $sample = Join-Path $root '数据库连接池简介.md'
+            [IO.File]::WriteAllLines($sample,[string[]]$excerpt,$utf8)
+            $result.sample = 'JDBC note excerpt, original lines 105-119, image omitted'
+            $result.sampleSha256 = (Get-FileHash -LiteralPath $sample).Hash
+            $project = "JDBC 正文验收 $run"
+        } else {
+            $sample = Join-Path $root '合成栈与队列.md'
+            [IO.File]::WriteAllText($sample, "# 栈`n`n栈按后进先出的顺序取出元素。`n`n# 队列`n`n普通队列按先进先出的顺序取出元素。`n", $utf8)
+        }
         $snapshotScript = Join-Path $PSScriptRoot 'verify_deepseek_snapshot.py'
         if ($ResumeSyntheticRun) {
             if ($ResumeSyntheticRun -notmatch '^\d{8}-\d{6}-\d{4}$') { throw 'Invalid synthetic run ID' }
             $workspace = Join-Path ([IO.Path]::GetTempPath()) "Knowrift-DeepSeekSynthetic-$ResumeSyntheticRun"
-            $project = "合成资料验证 $ResumeSyntheticRun"
+            $project = if ($VerifyJdbcExcerpt) { "JDBC 正文验收 $ResumeSyntheticRun" } else { "合成资料验证 $ResumeSyntheticRun" }
         } else {
             python -X utf8 $snapshotScript seed $workspace
             if ($LASTEXITCODE) { throw 'Could not seed isolated workspace' }
@@ -338,6 +410,7 @@ try {
         return
     }
     if (!$ResumeSyntheticRun -and !$ReplayApprovedLongRun) {
+    Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '新建项目' } 'new project')
     $inputField = Wait-KnowriftUi {
         Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
             $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and
@@ -346,7 +419,28 @@ try {
     } 'project name field'
     if ($VerifySummary) { Save-KnowriftScreen '00-workspace.png' }
     $inputField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($project)
+    if ($VerifyProjectOutput) {
+        $projectFolder = (New-Item -ItemType Directory -Path (Join-Path $root '数据结构 复习')).FullName
+        Copy-Item -LiteralPath $first -Destination (Join-Path $projectFolder '原有资料.md')
+        $originalHash = (Get-FileHash -LiteralPath (Join-Path $projectFolder '原有资料.md')).Hash
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '选择项目文件夹（可选）' } 'folder picker button')
+        $folderDialog = Wait-KnowriftUi {
+            Get-KnowriftElements ([System.Windows.Automation.AutomationElement]::RootElement) | Where-Object {
+                $_.Current.ProcessId -eq $script:app.Id -and $_.Current.Name -eq '选择项目文件夹' -and $_.Current.ClassName -eq '#32770'
+            } | Select-Object -First 1
+        } 'native folder picker'
+        if (![KnowriftPickerAutomation]::Submit([IntPtr]$folderDialog.Current.NativeWindowHandle,$projectFolder)) {
+            throw 'Unable to submit the folder through native dialog controls'
+        }
+        $null = Wait-KnowriftUi { Find-KnowriftText $projectFolder } 'selected folder preview'
+        Save-KnowriftScreen '00-project-folder.png'
+    }
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '创建项目' } 'create project')
+    if ($VerifyProjectOutput) {
+        $null = Wait-KnowriftUi { Find-KnowriftButton '打开知隙输出' } 'project output action'
+        $projectOutput = Join-Path $projectFolder '知隙输出'
+        if (!(Test-Path -LiteralPath (Join-Path $projectOutput '导出') -PathType Container)) { throw 'Missing project export directory' }
+    }
     }
     if ($ReplayApprovedLongRun) {
         Test-KnowriftApprovedLongReplay
@@ -376,11 +470,14 @@ try {
                 return
             }
             Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '继续此检验' } 'resume isolated practice')
+            if ($VerifyJdbcExcerpt) {
+                $null = Wait-SyntheticModel { Find-KnowriftText '练习回答' } 'existing JDBC question without regenerating'
+            }
         } else {
         Select-KnowriftFile $sample 0
         $checkBox = Wait-KnowriftUi {
             Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
-                $_.Current.Name -like '合成栈与队列.md · *' -and $_.Current.IsEnabled -and
+                $_.Current.Name -like ((Split-Path -Leaf $sample) + ' · *') -and $_.Current.IsEnabled -and
                 $_.Current.ControlType.ProgrammaticName -eq 'ControlType.CheckBox'
             } | Select-Object -First 1
         } 'synthetic material ready'
@@ -389,13 +486,43 @@ try {
         $null = Wait-KnowriftUi { Find-KnowriftText '范围版本 1 · 已选 1 份资料' } 'saved scope'
         $radio = Wait-KnowriftUi {
             Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
-                $_.Current.Name -like '*DeepSeek 练习*' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.RadioButton'
+                $_.Current.Name -like '*日常检验*' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.RadioButton'
             } | Select-Object -First 1
         } 'DeepSeek mode'
         $radio.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '开始日常检验' } 'start DeepSeek practice')
         }
-        foreach ($ordinal in 1,2,3) {
+        if ($VerifyJdbcExcerpt) {
+            if (!(Find-KnowriftText '练习回答')) {
+                $prepare = Find-KnowriftButton '确认提取全部考点'
+                if (!$prepare) { $prepare = Find-KnowriftButton '继续提取全部考点' }
+                if ($prepare) { Invoke-KnowriftButton $prepare }
+                Invoke-KnowriftButton (Wait-SyntheticModel { Find-KnowriftButton '确认出题并开始答题' } 'JDBC extraction complete')
+            }
+            $null = Wait-SyntheticModel { Find-KnowriftText '练习回答' } 'JDBC first question'
+            Save-KnowriftScreen '01-question.png'
+            $question = python -X utf8 $snapshotScript jdbc-question $workspace $sample
+            if ($LASTEXITCODE) { throw 'JDBC question did not pass grounding checks' }
+            $result.steps += $question | ConvertFrom-Json
+            $answer = '连接池预先创建并管理数据库连接。应用需要时从池中借用，用完归还，以便复用。这样能省去反复创建和销毁连接的开销，提高响应速度，并可释放超过最大空闲时间的连接。'
+            Set-SyntheticAnswer '练习回答' $answer
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '确认发送回答并评价' } 'evaluate JDBC answer')
+            $null = Wait-SyntheticModel { Find-KnowriftText '首答原判 ·' } 'JDBC evaluation'
+            Save-KnowriftScreen '02-evaluation.png'
+            $verified = python -X utf8 $snapshotScript jdbc-evaluation $workspace $sample $answer
+            if ($LASTEXITCODE) { throw 'JDBC evaluation evidence did not match the source and answer' }
+            $result.steps += $verified | ConvertFrom-Json
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存并退出' } 'save JDBC answer')
+            $null = Wait-KnowriftUi { Find-KnowriftButton '只读查看' } 'saved JDBC answer in history'
+            Invoke-KnowriftButton (Find-KnowriftButton '只读查看')
+            $null = Wait-KnowriftUi { Find-KnowriftText $answer } 'read back JDBC answer'
+            Save-KnowriftScreen '03-history.png'
+            Stop-KnowriftDesktop
+            $result.state = 'PASS'
+            return
+        }
+        $ordinals = if ($VerifySemanticPractice) { 1,2 } else { 1,2,3 }
+        foreach ($ordinal in $ordinals) {
             if ($ordinal -eq 3) {
                 $details = Wait-KnowriftUi { Find-KnowriftButton '主动复测' } 'retest disclosure'
                 Invoke-KnowriftButton $details
@@ -406,7 +533,19 @@ try {
                 Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '确认提交复测' } 'evaluate retest')
                 $null = Wait-SyntheticModel { Find-KnowriftText '复测评价 ·' } 'retest evaluation'
             } else {
-                if (!$ResumeSyntheticRun -or $ordinal -ne 1) {
+                if ($VerifySemanticPractice) {
+                    if ($ordinal -eq 1) {
+                        Invoke-KnowriftButton (Wait-SyntheticModel { Find-KnowriftButton '确认提取全部考点' } 'confirm full extraction')
+                        $null = Wait-SyntheticModel { Find-KnowriftText '考点提取完成' } 'full extraction complete'
+                        $result.steps += 'Extracted all points before first question'
+                    }
+                    $caption = if ($ordinal -eq 1) { '确认出题并开始答题' } else { '确认生成本题' }
+                    Invoke-KnowriftButton (Wait-SyntheticModel { Find-KnowriftButton $caption } "generate question $ordinal")
+                    $null = Wait-SyntheticModel { Find-KnowriftText '练习回答' } "question $ordinal ready"
+                    $verifiedQuestion = python -X utf8 $snapshotScript question $workspace $sample $ordinal
+                    if ($LASTEXITCODE) { throw "Question $ordinal failed semantic grounding checks" }
+                    $result.steps += $verifiedQuestion | ConvertFrom-Json
+                } elseif (!$ResumeSyntheticRun -or $ordinal -ne 1) {
                     Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '确认发送原文并出题' } 'generate question')
                 }
                 $null = Wait-SyntheticModel { Find-KnowriftText '练习回答' } 'live question'
@@ -423,6 +562,7 @@ try {
             $result.steps += $verified | ConvertFrom-Json
             if ($ordinal -eq 1) {
                 Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存并退出' } 'save first answer')
+                if ($VerifySemanticPractice) { $null = Wait-KnowriftUi { Find-KnowriftButton '继续此检验' } 'saved first answer in history' }
                 Stop-KnowriftDesktop
                 Start-KnowriftDesktop
                 Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton $project } 'open saved project')
@@ -431,6 +571,23 @@ try {
                 $next = Find-KnowriftButton '下一题'
                 if ($next) { Invoke-KnowriftButton $next }
             }
+        }
+        if ($VerifySemanticPractice) {
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '确认生成学习总结' } 'generate summary')
+            $null = Wait-SyntheticModel { Find-KnowriftText '学习总结 · Markdown' } 'generated Markdown summary'
+            $marker = '合成验收：栈后进先出，普通队列先进先出。'
+            Set-SyntheticAnswer '学习总结' "# 双题复习`n`n$marker"
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存本地总结' } 'save edited summary')
+            $null = Wait-KnowriftUi { Find-KnowriftText '总结已保存到本机。' } 'local summary saved'
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存并退出' } 'leave completed practice')
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '只读查看' } 'review saved answers')
+            $null = Wait-KnowriftUi { Find-KnowriftText '栈中最后放入的元素最先取出' } 'saved first answer'
+            Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '下一题' } 'review second answer')
+            $null = Wait-KnowriftUi { Find-KnowriftText '普通队列中最先进入的元素最先取出' } 'saved second answer'
+            $null = Wait-KnowriftUi { Find-KnowriftText $marker } 'edited summary read back'
+            Save-KnowriftScreen '05-summary-and-review.png'
+            $result.steps += 'Saved and reread both answers and the edited Markdown summary.'
+            if ((Get-SyntheticBudget) -ne ($result.reservedBeforeMicroCny + 400000)) { throw 'Unexpected semantic run budget delta' }
         }
         Stop-KnowriftDesktop
         $result.state = 'PASS'
@@ -455,6 +612,7 @@ try {
             } | Select-Object -First 1
         } 'new project name focus'
         Save-KnowriftScreen '04-sidebar-home.png'
+        Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '取消' } 'cancel creation')
         Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton $project } 'reopen long name project')
         $null = Wait-KnowriftUi { Find-KnowriftButton '选择学习资料（可多选）' } 'reopened project'
         [void][KnowriftPickerAutomation]::ShowWindow($script:app.MainWindowHandle,9)
@@ -599,6 +757,12 @@ try {
     $pickA.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存资料范围' } 'save scope')
     $null = Wait-KnowriftUi { Find-KnowriftText '范围版本 1 · 已选 1 份资料' } 'scope version 1'
+    if ($VerifySearchModes) {
+        Test-KnowriftSearchModes
+        Stop-KnowriftDesktop
+        $result.state = 'PASS'
+        return
+    }
     Confirm-KnowriftOriginal '01-original-first-open.png'
     $result.steps += 'Only A was selected and its original matched before restart.'
     Stop-KnowriftDesktop

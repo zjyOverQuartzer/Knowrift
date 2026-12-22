@@ -191,6 +191,7 @@ try {
     $env:KNOWRIFT_DEV_CHECK_FIXTURE = '1'
     Start-KnowriftDesktop
     $result.firstProcessId = $script:app.Id
+    Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '新建项目' } 'new project')
     $inputField = Wait-KnowriftUi {
         Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
             $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit' -and

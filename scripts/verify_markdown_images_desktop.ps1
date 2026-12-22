@@ -8,8 +8,6 @@ $file = Wait-KnowriftUi {
     } | Select-Object -First 1
 } 'file details'
 Invoke-KnowriftButton $file
-$null = Wait-KnowriftUi { Find-KnowriftText '文字已提取' } 'recognized local image'
-Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '预览图片' } 'open OCR image preview')
 $null = Wait-KnowriftUi { Find-KnowriftText '原文第 5 行的图片' } 'rendered preview image'
 Save-KnowriftScreen '01-local-preview.png'
 Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '关闭详情' } 'close file details')
@@ -34,6 +32,11 @@ $hit = Wait-KnowriftUi {
         $_.Current.Name -like "$name · 原文第 5 行 · 图片 1 OCR*"
     } | Select-Object -First 1
 } 'OCR search result with original reference line' 180
+$null = Wait-KnowriftUi {
+    Get-KnowriftElements $hit | Where-Object {
+        $_.Current.Name -eq '原文第 5 行的图片' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Image'
+    } | Select-Object -First 1
+} 'OCR preview inside search result'
 $source = Get-KnowriftElements $hit | Where-Object {
     $_.Current.Name -eq '回看原文位置' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button'
 } | Select-Object -First 1

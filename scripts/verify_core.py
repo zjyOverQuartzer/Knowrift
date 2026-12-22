@@ -236,7 +236,7 @@ def materials_probe(root):
         original = get(detail + "?scopeVersion=1&fragmentId=f2")
         assert original["fragments"] == [{
             "fragmentId": "f2", "headingPath": ["A", "定位"], "lineStart": 3, "lineEnd": 4,
-            "body": "## 定位\r\nA 独有正文\r\n",
+            "body": "## 定位\r\nA 独有正文\r\n", "imageOrigin": None,
         }], original
         state.update(detail=detail, original=original, scope_path=scope_path, scope=scope, a=a, b=b,
                      project=project, other=other, replay=imported, receipt=received)
@@ -387,7 +387,7 @@ def jar_probe(run):
         with closing(sqlite3.connect(database)) as handle:
             version, = handle.execute("PRAGMA user_version").fetchone()
             count, = handle.execute("SELECT count(*) FROM project").fetchone()
-            assert version == 2 and count == 0
+            assert version == 3 and count == 0
             handle.execute("PRAGMA user_version=99")
         reject(input_frame(first, token, database), "DATABASE_UNAVAILABLE")
         with closing(sqlite3.connect(database)) as handle:

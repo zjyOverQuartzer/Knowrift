@@ -25,7 +25,7 @@ def capture(database, output):
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
         connection.row_factory = sqlite3.Row
         data = {key: [dict(row) for row in connection.execute(query)] for key, query in QUERIES.items()}
-    assert len(data["projects"]) == 1 and data["userVersion"] == [{"user_version": 2}]
+    assert len(data["projects"]) == 1 and data["userVersion"] == [{"user_version": 3}]
     assert data["currentScope"][0]["scope_version"] == 1 and len(data["selection"]) == 1
     assert data["selection"][0]["revision_id"] == data["tasks"][0]["revision_id"]
     current_ref = next(row["scope_ref"] for row in data["scope"]

@@ -32,7 +32,7 @@ function Open-KnowriftLongPractice {
     Invoke-KnowriftButton (Wait-KnowriftUi { Find-KnowriftButton '保存资料范围' } 'save long scope')
     $radio = Wait-KnowriftUi {
         Get-KnowriftElements (Get-KnowriftWindow) | Where-Object {
-            $_.Current.Name -like '*DeepSeek 练习*' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.RadioButton'
+            $_.Current.Name -like '*日常检验*' -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.RadioButton'
         } | Select-Object -First 1
     } 'offline-backed model practice mode'
     $radio.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()

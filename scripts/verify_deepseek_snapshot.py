@@ -66,11 +66,56 @@ def verify(workspace, sample, expected):
                       "sourceQuotes": [snapshot["quote"] for snapshot in quotes]}, ensure_ascii=True))
 
 
+def verify_question(workspace, sample, ordinal):
+    source = sample.read_text(encoding="utf-8")
+    with read_only(workspace / "knowrift.sqlite3") as db:
+        rows = db.execute("SELECT response_json FROM material_command_receipt "
+                          "WHERE operation='practice.question' ORDER BY rowid").fetchall()
+    assert len(rows) == ordinal
+    question = json.loads(rows[-1][0])
+    evidence = question["evidence"]
+    concept, rule = ("栈", "后进先出") if ordinal == 1 else ("队列", "先进先出")
+    assert question["semantic"] and question["answerBasis"]
+    assert concept in question["prompt"] and not re.search("标题|文件名|文档名", question["prompt"])
+    assert rule in evidence["quote"] and evidence["quote"] in source
+    print(json.dumps({"question": question["prompt"], "bodyEvidence": evidence["quote"]}, ensure_ascii=True))
+
+
+def verify_jdbc(workspace, sample, answer=None):
+    with read_only(workspace / "knowrift.sqlite3") as db:
+        rows = db.execute("SELECT response_json FROM material_command_receipt "
+                          "WHERE operation='practice.question' ORDER BY rowid").fetchall()
+        assert len(rows) == 1
+        question = json.loads(rows[0][0])
+        source = sample.read_text(encoding="utf-8")
+        normalize = lambda value: value.replace("\r\n", "\n")
+        quote = normalize(question["evidence"]["quote"])
+        assert question["semantic"] and question["answerBasis"]
+        assert quote in source and len(quote.strip()) > 12
+        assert "连接" in question["prompt"] and not re.search("标题|文件名|文档名", question["prompt"])
+        result = {"question": question["prompt"], "bodyEvidence": quote}
+        if answer is not None:
+            saved, = db.execute("SELECT confirmed_text FROM answer").fetchone()
+            finding, = db.execute("SELECT response_json FROM material_command_receipt WHERE operation='practice.result'").fetchone()
+            citation, = db.execute("SELECT source_snapshot FROM citation").fetchone()
+            cited = json.loads(citation)
+            detail = json.loads(finding)
+            assert saved == detail["answer"] == answer
+            assert normalize(cited["quote"]) in source and normalize(cited["quote"]).strip()
+            assert cited["revisionId"] and cited["fragmentId"] and cited["end"] > cited["start"]
+            result.update(status=detail["status"], feedback=detail["detail"], sourceQuote=normalize(cited["quote"]))
+    print(json.dumps(result, ensure_ascii=True))
+
+
 if __name__ == "__main__":
     mode, workspace, *args = sys.argv[1:]
     if mode == "seed":
         seed(Path(workspace))
     elif mode == "verify":
         verify(Path(workspace), Path(args[0]), int(args[1]))
+    elif mode == "question":
+        verify_question(Path(workspace), Path(args[0]), int(args[1]))
+    elif mode in {"jdbc-question", "jdbc-evaluation"}:
+        verify_jdbc(Path(workspace), Path(args[0]), args[1] if mode == "jdbc-evaluation" else None)
     else:
         raise SystemExit("Unknown mode")

@@ -19,6 +19,11 @@ public final class DeepSeekFlash {
         String data = request.path("data").asText();
         var response = JSON.createObjectNode();
         switch (task) {
+            case "INTERVIEW_START" -> response.putArray("questions")
+                    .add("如何解释连接池的作用？").add("连接耗尽时如何排查？").add("怎样选择连接池大小？");
+            case "INTERVIEW_ANSWER" -> response.put("feedback","已说明基本思路。")
+                    .put("suggestion","请给出具体场景。").put("follow",
+                            request.path("answer").asText().equals("复用连接") ? "为什么要复用？" : "");
             case "EXTRACT_BATCH" -> {
                 var points = response.putArray("points");
                 for (String line : data.lines().toList()) {
