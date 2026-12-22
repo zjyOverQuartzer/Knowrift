@@ -49,7 +49,16 @@ class LabFlowTest {
                     new GraphEdit("VALID",second,first,"先看表格",0)).data();
             assertEquals(second,revised.ready().get(0));
             assertEquals(first,service.readScope("P",initial.scopeVersion()).ready().get(0));
-            var result=mapper.valueToTree(service.search("P",revised.scopeVersion(),"幼苗",5));
+            var keyword=mapper.valueToTree(service.search("P",revised.scopeVersion(),"幼苗",5));
+            assertEquals("KEYWORD_ONLY",keyword.path("mode").asString());
+            assertTrue(keyword.path("results").toString().contains("幼苗"));
+            try(var c=db.connect()) {
+                assertEquals("0",WorkspaceMaterials.first(c,"SELECT count(*) FROM index_slot WHERE engine='BGE-M3'"));
+            }
+            var semantic=mapper.valueToTree(service.search("P",revised.scopeVersion(),"幼苗",5,SearchMode.SEMANTIC_ONLY));
+            assertEquals("SEMANTIC_ONLY",semantic.path("mode").asString());
+            assertFalse(semantic.path("results").isEmpty());
+            var result=mapper.valueToTree(service.search("P",revised.scopeVersion(),"幼苗",5,SearchMode.HYBRID));
             assertEquals("HYBRID",result.path("mode").asString());
             assertTrue(result.path("results").toString().contains("幼苗"));
             try(var c=db.connect()) {
@@ -57,7 +66,7 @@ class LabFlowTest {
                 var ref=WorkspaceMaterials.first(c,"SELECT file_ref FROM index_manifest WHERE engine='BGE-M3' LIMIT 1");
                 Files.writeString(root.resolve("indexes").resolve(ref),"corrupt");
             }
-            var rebuilt=mapper.valueToTree(service.search("P",revised.scopeVersion(),"幼苗",5));
+            var rebuilt=mapper.valueToTree(service.search("P",revised.scopeVersion(),"幼苗",5,SearchMode.HYBRID));
             assertEquals(result,rebuilt);
             try(var c=db.connect()) {
                 assertEquals("9",WorkspaceMaterials.first(c,"SELECT count(*) FROM index_manifest"));

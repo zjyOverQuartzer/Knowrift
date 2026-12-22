@@ -23,10 +23,14 @@ public final class ModelSettings {
     private static final String SCOPE = digest("synthetic-probe/v1:model,max_tokens,stream,messages;no-project");
     private final WorkspaceDatabase db;
     private LivePractice practice;
+    private PreparationTasks preparationTasks;
 
     public ModelSettings(WorkspaceDatabase db, app.knowrift.session.api.Checks checks) throws SQLException {
         this(db);
         practice = new LivePractice(db, (WorkspaceChecks) checks);
+        preparationTasks = new PreparationTasks(db,practice,version -> {
+            try (var conn=db.connect()) { return practiceConfigCurrent(active(conn),version); }
+        });
     }
     private boolean enabled;
     private Pending pending;
@@ -50,12 +54,16 @@ public final class ModelSettings {
         return switch (str(frame, "op")) {
             case "practice" -> {
                 if (practice == null) yield error("INVALID_SETTINGS_REQUEST");
-                if (LivePractice.local(str(frame,"action"))) yield practice.run(frame);
+                var action=str(frame,"action");
+                if ("preparation-list".equals(action)) yield preparationTasks.list();
+                if ("preparation-pause".equals(action)) yield preparationTasks.pause(frame);
+                if ("prepare-step".equals(action)) yield error("INVALID_SETTINGS_REQUEST");
+                if (LivePractice.local(action)) yield practice.run(frame);
                 try (var conn = db.connect()) {
-                    var c = active(conn);
-                    if (!"DeepSeek".equals(c.provider()) || !"https://api.deepseek.com".equals(c.endpoint())
-                            || !"deepseek-flash".equals(c.model()) || ref(c).isEmpty()
-                            || number(frame,"configVersion") != c.version()) yield error("STALE_CONFIG");
+                    if (!practiceConfigCurrent(active(conn),number(frame,"configVersion"))) yield error("STALE_CONFIG");
+                    if ("preparation-start".equals(action)) yield preparationTasks.start(frame);
+                    if (preparationTasks.active(str(frame,"projectId"),str(frame,"scopeRef")) && "question".equals(action))
+                        yield error("PREPARATION_ALREADY_RUNNING");
                     yield practice.run(frame);
                 }
             }
@@ -71,6 +79,11 @@ public final class ModelSettings {
             case "abandon" -> abandon(frame);
             default -> error("INVALID_SETTINGS_REQUEST");
         };
+    }
+
+    private static boolean practiceConfigCurrent(Config c,long version) {
+        return "DeepSeek".equalsIgnoreCase(c.provider()) && "https://api.deepseek.com".equals(c.endpoint())
+                && "deepseek-flash".equals(c.model()) && !ref(c).isEmpty() && version==c.version();
     }
 
     private Map<String, Object> save(JsonNode input) throws SQLException {
@@ -171,7 +184,7 @@ public final class ModelSettings {
         }
     }
     private static boolean practiceSupported(Config c) {
-        return "DeepSeek".equals(c.provider()) && "https://api.deepseek.com".equals(c.endpoint()) && "deepseek-flash".equals(c.model());
+        return "DeepSeek".equalsIgnoreCase(c.provider()) && "https://api.deepseek.com".equals(c.endpoint()) && "deepseek-flash".equals(c.model());
     }
     private static Map<String,Object> profileFields(Profile p, boolean current) {
         var c=p.config();

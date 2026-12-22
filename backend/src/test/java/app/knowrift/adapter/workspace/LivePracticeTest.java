@@ -103,6 +103,12 @@ class LivePracticeTest {
         assertNotNull(evaluated.get("result"),evaluated.toString());
         var savedAgain=restarted.run(frame.put("action","draft").put("answer","").put("requestId","f".repeat(32)));
         assertNull(savedAgain.get("code"), savedAgain.toString());
+        var checks=new WorkspaceChecks(db,null,root,false);
+        var json=new JsonMapper();
+        var head=json.valueToTree(checks.history("P",null)).at("/items/0/headSavepointId").asText();
+        var progress=json.valueToTree(checks.savepoint("P",sid,head));
+        assertTrue(progress.path("progressOnly").asBoolean());
+        assertEquals(2,progress.path("questions").size());
         try(var c=db.connect()) {
             assertEquals(1,WorkspaceDatabase.integer(c,"SELECT count(*) FROM session WHERE sid='"+sid+"'"));
             assertEquals(2,WorkspaceDatabase.integer(c,"SELECT count(*) FROM answer WHERE sid='"+sid+"'"));

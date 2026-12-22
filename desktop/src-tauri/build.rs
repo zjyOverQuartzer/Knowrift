@@ -4,6 +4,8 @@ fn main() {
         "workspace_state",
         "retry_core",
         "create_project",
+        "pick_project_folder",
+        "project_output_folder",
         "project_materials",
         "pick_material",
         "read_import_task",

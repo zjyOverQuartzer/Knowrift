@@ -4,6 +4,7 @@ pub mod client;
 pub mod lifecycle;
 pub mod materials;
 pub mod model_settings;
+pub mod project_outputs;
 mod windows;
 
 use client::{CoreClient, Project, random_hex};
@@ -66,6 +67,7 @@ pub struct Workspace {
     check_generation: Arc<std::sync::atomic::AtomicU64>,
     check_presentation: Mutex<Option<PresentationTick>>,
     pending_imports: Arc<Mutex<materials::PendingImports>>,
+    pub(crate) output_selection: Arc<Mutex<Option<project_outputs::Selection>>>,
 }
 
 impl Workspace {
@@ -86,6 +88,7 @@ impl Workspace {
             check_generation: Arc::default(),
             check_presentation: Mutex::default(),
             pending_imports: Arc::new(Mutex::new(materials::PendingImports::default())),
+            output_selection: Arc::default(),
         }
     }
 

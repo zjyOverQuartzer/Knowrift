@@ -34,7 +34,13 @@ public interface Materials extends AutoCloseable {
     }
     Original readParsed(String projectId, String revisionId, String page);
     RawMarkdown readMarkdownSource(String projectId, String revisionId, int offset);
-    Object search(String projectId, long scopeVersion, String query, int limit);
+    enum SearchMode { KEYWORD_ONLY, HYBRID, SEMANTIC_ONLY }
+
+    default Object search(String projectId, long scopeVersion, String query, int limit) {
+        return search(projectId, scopeVersion, query, limit, SearchMode.KEYWORD_ONLY);
+    }
+
+    Object search(String projectId, long scopeVersion, String query, int limit, SearchMode mode);
     @Override void close();
 
     final class Rejected extends RuntimeException {

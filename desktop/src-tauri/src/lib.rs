@@ -32,6 +32,8 @@ pub fn run() {
             commands::workspace_state,
             commands::retry_core,
             commands::create_project,
+            commands::pick_project_folder,
+            commands::project_output_folder,
             commands::project_materials,
             commands::pick_material,
             commands::read_import_task,

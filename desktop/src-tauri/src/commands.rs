@@ -16,7 +16,7 @@ pub fn retry_core(state: tauri::State<'_, crate::core::Workspace>) {
 }
 
 type Workspace = crate::core::Workspace;
-use crate::core::materials;
+use crate::core::{materials, project_outputs};
 use serde_json::{Value, json};
 
 async fn run_material<T: Send + 'static>(
@@ -32,9 +32,45 @@ pub async fn create_project(
     state: tauri::State<'_, Workspace>,
     name: String,
     idempotency_key: String,
+    output_token: Option<String>,
 ) -> Result<Value, String> {
     let core = state.client()?;
-    run_material(move || materials::create(&core, name, idempotency_key)).await
+    let workspace=state.directory().to_owned();
+    let selection=state.output_selection.clone();
+    run_material(move || {
+        if let Some(token)=output_token {
+            let mut guard=selection.lock().map_err(|_| "PROJECT_OUTPUT_UNAVAILABLE")?;
+            let selected=guard.as_mut().filter(|choice|choice.token==token).ok_or("PROJECT_FOLDER_SELECTION_EXPIRED")?;
+            let previous=selected.created.as_ref().filter(|(key,_)|key==&idempotency_key).map(|(_,project)|project.as_str());
+            project_outputs::prepare(&selected.path,previous)?;
+            let data=materials::create(&core,name,idempotency_key.clone())?;
+            let project=data["projectId"].as_str().ok_or("INVALID_RESPONSE")?;
+            selected.created=Some((idempotency_key,project.to_owned()));
+            project_outputs::bind(&workspace,project,&selected.path).map_err(|_|"PROJECT_OUTPUT_BIND_PENDING")?;
+            *guard=None;
+            Ok(data)
+        } else {
+            materials::create(&core,name,idempotency_key)
+        }
+    }).await
+}
+
+#[tauri::command]
+pub async fn pick_project_folder(window: tauri::WebviewWindow, state: tauri::State<'_, Workspace>) -> Result<Option<Value>,String> {
+    let owner=window.hwnd().map_err(|_| "FOLDER_PICKER_UNAVAILABLE")?.0 as isize;
+    let selection=state.output_selection.clone();
+    run_material(move || {
+        let Some(picked)=project_outputs::pick(owner)? else { return Ok(None) };
+        let data=json!({"token":picked.token,"path":picked.path});
+        *selection.lock().map_err(|_| "PROJECT_OUTPUT_UNAVAILABLE")?=Some(picked);
+        Ok(Some(data))
+    }).await
+}
+
+#[tauri::command]
+pub async fn project_output_folder(state: tauri::State<'_, Workspace>, project_id: String, open: bool) -> Result<Option<String>,String> {
+    let workspace=state.directory().to_owned();
+    run_material(move || project_outputs::view(&workspace,&project_id,open)).await
 }
 
 #[tauri::command]
@@ -174,9 +210,10 @@ pub async fn search_materials(
     project_id: String,
     scope_version: u64,
     query: String,
+    mode: String,
 ) -> Result<Value, String> {
     let core = state.client()?;
-    run_material(move || materials::search(&core, &project_id, scope_version, query)).await
+    run_material(move || materials::search(&core, &project_id, scope_version, query, mode)).await
 }
 
 use crate::core::model_settings::{Confirmation, Operation, Save};
@@ -297,6 +334,8 @@ mod tests {
                 "allow-workspace-state",
                 "allow-retry-core",
                 "allow-create-project",
+                "allow-pick-project-folder",
+                "allow-project-output-folder",
                 "allow-project-materials",
                 "allow-pick-material",
                 "allow-read-import-task",

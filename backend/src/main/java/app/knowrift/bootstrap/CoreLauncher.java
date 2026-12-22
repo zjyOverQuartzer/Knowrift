@@ -73,8 +73,9 @@ final class CoreLauncher {
                         if ("check.host".equals(type) && capabilities.contains(type)) result = server.hostCheck(frame.path("payload"));
                         else if ("model.settings".equals(type) && modelSettings != null) result = modelSettings.handle(frame.path("payload"));
                         else throw new IOException("Unexpected message after startup");
-                    } catch (java.sql.SQLException ignored) {
-                        result = Map.of("code", "MODEL_SETTINGS_UNAVAILABLE");
+                    } catch (java.sql.SQLException failure) {
+                        result = Map.of("code", "MODEL_SETTINGS_UNAVAILABLE", "diagnostic",
+                                Map.of("reason", "LOCAL_DATABASE_ERROR", "databaseCode", failure.getErrorCode()));
                     }
                     send(output, Map.of("type", type + ".result", "request", request,
                             "coreInstanceId", instance, "result", result));

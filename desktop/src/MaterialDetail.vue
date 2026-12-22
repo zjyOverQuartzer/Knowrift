@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import Glyph from './Glyph.vue'
+import { nextLine, nextPageLine } from './markdown-reader'
+import MarkdownReader from './MarkdownReader.vue'
 import { cancelMaterialImport, materialMessage, openFileSource, readFileDetail, readFileMarkdown, readFileParsed,
   markdownImageLabels, previewMarkdownImage, readMarkdownImages, type MarkdownImage, type FileDetail, type Material, type Original, type RawMarkdown } from './bridge/materials'
 
-const props = defineProps<{ projectId: string; material: Material; initial: 'progress' | 'parsed' }>()
+const props = defineProps<{ projectId: string; material: Material; initial: 'progress' | 'parsed' | 'source' }>()
 const emit = defineEmits<{ close: []; status: [detail: FileDetail] }>()
+const titleId = props.initial === 'source' ? 'source-detail-title' : 'file-detail-title'
 const labels = { progress: '处理进度', parsed: '解析结果', source: '原文件' }
 const images = ref<MarkdownImage[]>()
 const imageListError = ref('')
@@ -49,8 +52,8 @@ const tab = ref<keyof typeof labels>(props.initial)
 const status = ref<FileDetail>()
 const parsed = ref<Original>()
 const original = ref<RawMarkdown>()
-const parsedPages = ref<(string | undefined)[]>([undefined])
-const rawPages = ref([0])
+const parsedPages = ref<{ cursor?: string; line?: number }[]>([{}])
+const rawPages = ref([{ offset: 0, line: 1 }])
 const metadataError = ref('')
 const previewError = ref('')
 const busy = ref(false)
@@ -129,12 +132,18 @@ async function loadPreview(kind: 'parsed' | 'source', page?: string | number) {
   }
 }
 async function parsedPage(delta: number) {
-  const pages = delta < 0 ? parsedPages.value.slice(0,-1) : [...parsedPages.value,parsed.value?.nextPage ?? undefined]
-  if (await loadPreview('parsed',pages.at(-1))) parsedPages.value = pages
+  const pages = delta < 0 ? parsedPages.value.slice(0,-1) : [...parsedPages.value, {
+    cursor: parsed.value?.nextPage ?? undefined,
+    line: parsed.value && nextPageLine(parsed.value, parsedPages.value.at(-1)?.line),
+  }]
+  if (await loadPreview('parsed',pages.at(-1)?.cursor)) parsedPages.value = pages
 }
 async function originalPage(delta: number) {
-  const pages = delta < 0 ? rawPages.value.slice(0,-1) : [...rawPages.value,original.value?.nextOffset ?? 0]
-  if (await loadPreview('source',pages.at(-1))) rawPages.value = pages
+  const pages = delta < 0 ? rawPages.value.slice(0,-1) : [...rawPages.value, {
+    offset: original.value?.nextOffset ?? 0,
+    line: nextLine(rawPages.value.at(-1)!.line, original.value?.text ?? ''),
+  }]
+  if (await loadPreview('source',pages.at(-1)?.offset)) rawPages.value = pages
 }
 watch([tab,ready,isMarkdown], ([current]) => {
   previewToken++
@@ -160,11 +169,11 @@ defineExpose({ focus: () => { tab.value = props.initial; headline.value?.focus()
 </script>
 
 <template>
-  <section class="file-detail" aria-labelledby="file-detail-title">
+  <section class="file-detail" :aria-labelledby="titleId">
     <header class="file-detail-header">
       <span class="file-detail-icon"><Glyph name="file" /></span>
-      <div><p>文件详情 · {{ extension.toUpperCase() }}</p><h3 id="file-detail-title" ref="headline" tabindex="-1">{{ material.displayName }}</h3></div>
-      <button type="button" class="secondary" @click="emit('close')">关闭详情</button>
+      <div><p>文件详情 · {{ extension.toUpperCase() }}</p><h3 :id="titleId" ref="headline" tabindex="-1">{{ material.displayName }}</h3></div>
+      <button type="button" class="secondary" @click="emit('close')">{{ initial === 'source' ? '关闭原文' : '关闭详情' }}</button>
     </header>
     <nav class="file-detail-tabs" aria-label="文件详情视图">
       <button v-for="(label,key) in labels" :key="key" type="button" :aria-pressed="tab===key" @click="tab=key">{{ label }}</button>
@@ -194,10 +203,12 @@ defineExpose({ focus: () => { tab.value = props.initial; headline.value?.focus()
             <button class="secondary" :disabled="busy || parsedPages.length===1" @click="parsedPage(-1)">上一段</button>
             <button class="secondary" :disabled="busy || !parsed.nextPage" @click="parsedPage(1)">下一段</button>
           </div>
-          <article v-for="fragment in parsed.fragments" :key="fragment.fragmentId">
+          <article v-for="(fragment, index) in parsed.fragments" :key="fragment.fragmentId">
             <h4>{{ fragment.imageOrigin ? '图片 OCR · 原文第 ' + fragment.imageOrigin.line + ' 行 · 图片 ' + fragment.imageOrigin.index
               : (fragment.headingPath.join(' / ') || '正文') + ' · 第 ' + fragment.lineStart + '–' + fragment.lineEnd + ' 行' }}</h4>
-            <pre tabindex="0">{{ fragment.body }}</pre>
+            <MarkdownReader v-if="isMarkdown && !fragment.imageOrigin" :text="fragment.body"
+                            :project="projectId" :revision="material.revisionId" :first-line="index === 0 ? parsedPages.at(-1)?.line ?? fragment.lineStart : fragment.lineStart" />
+            <pre v-else tabindex="0">{{ fragment.body }}</pre>
           </article>
         </template>
       </template>
@@ -210,7 +221,8 @@ defineExpose({ focus: () => { tab.value = props.initial; headline.value?.focus()
               <button class="secondary" :disabled="busy || rawPages.length===1" @click="originalPage(-1)">上一段</button>
               <button class="secondary" :disabled="busy || original.nextOffset===null" @click="originalPage(1)">下一段</button>
             </div>
-            <pre tabindex="0" aria-label="Markdown 原始文本">{{ original.text }}</pre>
+            <MarkdownReader :text="original.text" :project="projectId" :revision="material.revisionId"
+                            :first-line="rawPages.at(-1)?.line" />
           </template>
         </template>
         <template v-else>
@@ -219,8 +231,8 @@ defineExpose({ focus: () => { tab.value = props.initial; headline.value?.focus()
           <p v-if="sourceMessage" class="notice" role="status">{{ sourceMessage }}</p>
         </template>
       </template>
-      <section v-if="isMarkdown && tab !== 'progress' && (images?.length || imageListError)" class="file-images" aria-label="文档图片">
-        <h4>文档图片</h4>
+      <details v-if="isMarkdown && tab !== 'progress' && (images?.length || imageListError)" class="file-images" aria-label="文档图片">
+        <summary>文档图片与识别状态（{{ images?.length ?? 0 }}）</summary>
         <p class="notice">图片在本地预览和识别。选择 DeepSeek 练习时，识别出的文字可作为练习资料发送。</p>
         <p v-if="imageListError" role="alert">{{ imageListError }} <button class="secondary" @click="loadImages">重试读取图片</button></p>
         <article v-for="image in images" :key="image.line + '-' + image.index">
@@ -238,11 +250,11 @@ defineExpose({ focus: () => { tab.value = props.initial; headline.value?.focus()
             <p v-else role="status">正在读取预览…</p>
           </template>
         </article>
-      </section>
+      </details>
       <p v-if="busy" class="notice" role="status">正在读取文件…</p>
       <div v-if="previewError" class="project-actions">
         <p class="feedback failed" role="alert">{{ previewError }}</p>
-        <button class="secondary" @click="tab==='parsed' ? loadPreview('parsed',parsedPages.at(-1)) : loadPreview('source',rawPages.at(-1))">重试读取</button>
+        <button class="secondary" @click="tab==='parsed' ? loadPreview('parsed',parsedPages.at(-1)?.cursor) : loadPreview('source',rawPages.at(-1)?.offset)">重试读取</button>
       </div>
     </div>
   </section>

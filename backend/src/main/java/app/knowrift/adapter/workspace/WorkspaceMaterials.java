@@ -306,7 +306,7 @@ final class WorkspaceMaterials implements Materials {
     }
 
     @Override
-    public Object search(String project, long scopeVersion, String text, int limit) {
+    public Object search(String project, long scopeVersion, String text, int limit, SearchMode mode) {
         if (text == null || text.isBlank() || text.length() > 500 || limit < 1 || limit > 20)
             throw new Rejected(400, "INVALID_REQUEST", "EDIT");
         var terms = new java.util.LinkedHashSet<>(tokens(text));
@@ -348,14 +348,18 @@ final class WorkspaceMaterials implements Materials {
         });
         var documents = new LinkedHashMap<String,List<String>>();
         for (var doc:snapshot) documents.computeIfAbsent(doc.revision,k->new ArrayList<>()).add(doc.body);
-        var docs = new ArrayList<SearchDoc>();
-        for (var group:documents.entrySet()) {
-            for(var data:index.keywords(project,group.getKey(),group.getValue())) {
-                var doc=snapshot.get(docs.size());
-                docs.add(new SearchDoc(doc.revision,doc.name,doc.fragment,doc.lineStart,doc.lineEnd,doc.body,data.tf(),data.length(),doc.imageOrigin));
+        List<SearchDoc> docs = snapshot;
+        if (mode != SearchMode.SEMANTIC_ONLY) {
+            var indexed = new ArrayList<SearchDoc>();
+            for (var group:documents.entrySet()) {
+                for(var data:index.keywords(project,group.getKey(),group.getValue())) {
+                    var doc=snapshot.get(indexed.size());
+                    indexed.add(new SearchDoc(doc.revision,doc.name,doc.fragment,doc.lineStart,doc.lineEnd,doc.body,data.tf(),data.length(),doc.imageOrigin));
+                }
             }
+            docs = indexed;
         }
-        var result = rank(project,documents,docs,text,terms,scopeVersion,limit);
+        var result = rank(project,documents,docs,text,terms,scopeVersion,limit,mode);
         if (read(c -> version(c,project)) != scopeVersion) throw stale();
         return result;
     }
@@ -394,23 +398,33 @@ final class WorkspaceMaterials implements Materials {
         for (int i=0;i<top.size();i++) combined.merge(top.get(i).getKey(),1.0/(61+i),Double::sum);
     }
 
-    private Object rank(String project,Map<String,List<String>> documents,List<SearchDoc> docs,String text,java.util.Set<String> terms,long scopeVersion,int limit) {
-            var keywords = bm25(docs,terms);
+    private Object rank(String project,Map<String,List<String>> documents,List<SearchDoc> docs,String text,java.util.Set<String> terms,long scopeVersion,int limit,SearchMode mode) {
+            Map<SearchDoc,Double> keywords = mode == SearchMode.SEMANTIC_ONLY ? Map.of() : bm25(docs,terms);
             var scores = new java.util.LinkedHashMap<SearchDoc,Double>();
             var gaps = new ArrayList<String>();
-            boolean hybrid = false;
-            if (!docs.isEmpty()) try {
+            var effective = mode;
+            if (mode == SearchMode.KEYWORD_ONLY) scores.putAll(keywords);
+            else if (!docs.isEmpty()) try {
                 var vectors = index.vectors(project,text,documents);
                 var semantic = cosine(docs,vectors);
-                fuse(keywords,scores);
-                fuse(semantic,scores);
-                hybrid = true;
+                if (mode == SearchMode.SEMANTIC_ONLY) scores.putAll(semantic);
+                else {
+                    fuse(keywords,scores);
+                    fuse(semantic,scores);
+                }
             } catch (IOException failure) {
-                gaps.add("本地向量模型不可用，仅显示关键词结果");
-                scores.putAll(keywords);
+                if (mode == SearchMode.HYBRID) {
+                    gaps.add("本地向量模型不可用，已切换为关键词检索。");
+                    scores.putAll(keywords);
+                    effective = SearchMode.KEYWORD_ONLY;
+                } else gaps.add("本地向量模型不可用。可切换到关键词检索。");
             }
-            if (keywords.isEmpty()) gaps.add("没有关键词命中，请核对原文");
-            String engine = hybrid ? "BM25 + BGE-M3" : "BM25";
+            if (effective == SearchMode.KEYWORD_ONLY && keywords.isEmpty()) gaps.add("没有关键词命中，请核对原文");
+            String engine = switch (effective) {
+                case KEYWORD_ONLY -> "BM25";
+                case HYBRID -> "BM25 + BGE-M3";
+                case SEMANTIC_ONLY -> "BGE-M3";
+            };
             var results = scores.entrySet().stream().sorted(Map.Entry.<SearchDoc,Double>comparingByValue().reversed())
                     .limit(Math.min(limit,5)).map(entry -> {
                         var doc=entry.getKey();
@@ -420,7 +434,7 @@ final class WorkspaceMaterials implements Materials {
                         if (doc.imageOrigin != null) result.put("imageOrigin",doc.imageOrigin);
                         return result;
                     }).toList();
-            return Map.of("scopeVersion",scopeVersion,"mode",hybrid?"HYBRID":"KEYWORD_ONLY","engine",engine,
+            return Map.of("scopeVersion",scopeVersion,"mode",effective.name(),"engine",engine,
                     "results",results,"gaps",gaps);
     }
 

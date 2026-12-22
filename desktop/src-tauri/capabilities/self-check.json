@@ -5,6 +5,8 @@
   "permissions": [
     "allow-host-version", "allow-workspace-state", "allow-retry-core",
     "allow-create-project",
+    "allow-pick-project-folder",
+    "allow-project-output-folder",
     "allow-project-materials",
     "allow-pick-material",
     "allow-read-import-task",

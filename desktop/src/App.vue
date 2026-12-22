@@ -3,21 +3,29 @@ import { assistanceLabel, findingLabel } from './bridge/checks'
 import Glyph from "./Glyph.vue"
 import { nextTick, computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { readHost, type HostStatus } from './bridge/host'
-import { createProject, materialMessage, type Project } from './bridge/materials'
+import { createProject, materialMessage, pickProjectFolder, projectOutputFolder, summaryOutputMessage, type ProjectFolderSelection, type Project } from './bridge/materials'
+import MaterialDetail from './MaterialDetail.vue'
+import { filterHistory, type HistoryKind, type HistoryRow } from './history'
+import InterviewPractice from './InterviewPractice.vue'
 import ProjectMaterials from './ProjectMaterials.vue'
 import ModelSettings from './ModelSettings.vue'
 import StudyInsights from './StudyInsights.vue'
 import EvidencePdfPage from './EvidencePdfPage.vue'
 import { openFileSource } from './bridge/materials'
-import { projectMaterials, readOriginal, type ProjectMaterials as MaterialsView, type Original } from './bridge/materials'
+import { projectMaterials, readOriginal, type ProjectMaterials as MaterialsView, type Material, type Original } from './bridge/materials'
 import { canRetestFinding, type InsightFinding, type InsightPoint } from './bridge/insights'
 import { evidenceFormat, excerptContext, locateEvidence } from './evidence-location'
 import DailyCheck from './DailyCheck.vue'
 import LivePractice from './LivePractice.vue'
-import { practice, type PracticeHistory } from './bridge/practice'
+import PreparationTaskPanel from './PreparationTaskPanel.vue'
+import { listPreparationTasks, pausePreparationTask, taskActive, type PreparationTask } from './bridge/practice'
+import { explainPracticeError } from './practice-error'
+import MarkdownReader from './MarkdownReader.vue'
+import { projectHistory } from './project-history'
+import ProjectLibrary from './ProjectLibrary.vue'
 import { pendingAnswer, readCheck, startCheck, type DailyProgress } from './bridge/checks'
 import { readWorkspace, retryCore, type Workspace } from './bridge/workspace'
-import { continueSession, listSessionHistory, readSavepoint, restoreDraft, updateSavedSummary, type HistoryPage, type SavepointView } from './bridge/session-lifecycle'
+import { continueSession, readSavepoint, restoreDraft, updateSavedSummary, type HistoryPage, type SavepointView } from './bridge/session-lifecycle'
 
 const host = ref<HostStatus>({ state: 'checking' })
 const workspace = ref<Workspace>({ phase: 'starting', code: null, projects: [] })
@@ -37,9 +45,9 @@ let localRetestKey: { finding: string; key: string } | undefined
 const dailyProgress = ref<DailyProgress>()
 const insightRefresh = ref(0)
 const insightTrigger = ref<HTMLButtonElement>()
-const evidence = ref<Original>()
+const evidence = ref<Original | Material>()
 const evidencePoint = ref<InsightPoint>()
-const evidenceLocation = computed(() => evidence.value && evidencePoint.value
+const evidenceLocation = computed(() => evidence.value && 'fragments' in evidence.value && evidencePoint.value
   ? locateEvidence(evidence.value, evidencePoint.value.fragment, evidencePoint.value.quote)
   : undefined)
 const evidenceExpanded = ref(false)
@@ -80,15 +88,18 @@ function readScope(view: MaterialsView, changed: boolean) {
   insightView.value = view
   editedScope.value = changed
 }
-async function openEvidence(point: InsightPoint, origin: HTMLButtonElement, original?: Original) {
+async function openEvidence(point: InsightPoint & { wholeMarkdown?: boolean }, origin: HTMLButtonElement, original?: Original) {
   const id = insightProject.value
   const version = insightView.value?.scope.scopeVersion
   if (!id || version === undefined) return
   const request = ++evidenceRequest
   evidenceError.value = ''
   try {
-    const result = original ?? await readOriginal(id, point.revision, version, undefined, point.fragment || undefined)
+    const result = point.wholeMarkdown
+      ? insightView.value?.materials.find(item => item.revisionId === point.revision)
+      : original ?? await readOriginal(id, point.revision, version, undefined, point.fragment || undefined)
     if (request !== evidenceRequest || !origin.isConnected) return
+    if (!result) throw new Error('Missing material')
     if (!evidence.value) evidenceScroll = desk.value?.scrollTop ?? 0
     evidenceOrigin = origin
     graphExpanded.value = false
@@ -99,9 +110,10 @@ async function openEvidence(point: InsightPoint, origin: HTMLButtonElement, orig
     evidencePoint.value = point
     await nextTick()
     if (request === evidenceRequest) {
-      evidenceTarget.value?.focus()
+      evidenceTarget.value?.focus({ preventScroll: true })
+      evidenceTarget.value?.scrollIntoView({ block: 'start' })
       if (previewFormat.value === 'markdown') {
-        evidenceTarget.value?.querySelector('mark')?.scrollIntoView({ block: 'nearest' })
+        evidenceTarget.value?.querySelector('.markdown-citation, mark')?.scrollIntoView({ block: 'nearest' })
       }
     }
   } catch {
@@ -145,12 +157,73 @@ function readActiveCheck(): { project: string; session: string } | undefined {
   } catch { /* A stale or malformed reference may be discarded. */ }
 }
 const activeCheck = ref(readActiveCheck())
-const history = ref<HistoryPage>()
-const live = ref<{ scope: string; review: boolean; index?: number; retest?: boolean }>()
+const records = ref<HistoryRow[]>([])
+const historyKind = ref<HistoryKind>('daily')
+const historyQuery = ref('')
+const historyPage = ref(0)
+const pageSize = 20
+const filtered = computed(() => filterHistory(records.value, historyKind.value, historyQuery.value))
+const visibleRecords = computed(() => filtered.value.slice(historyPage.value * pageSize, (historyPage.value + 1) * pageSize))
+watch(historyQuery, () => { historyPage.value = 0 })
+function changeHistory(kind: HistoryKind) {
+  if (kind === historyKind.value || !canLeaveSummary()) return
+  historyKind.value = kind
+  historyQuery.value = ''
+  historyPage.value = 0
+  viewedSavepoint.value = undefined
+}
+const live = ref<{ interview?: boolean; roundId?: string; scope: string; review: boolean; index?: number; retest?: boolean }>()
+const tasks = ref<PreparationTask[]>([])
+const taskError = ref('')
+const taskPanel = ref<HTMLElement>()
+const activeTaskCount = computed(() => tasks.value.filter(taskActive).length)
+const liveTask = computed(() => tasks.value.find(task => task.projectId === project.value?.projectId && task.scopeRef === live.value?.scope))
+let taskTimer: ReturnType<typeof setInterval> | undefined
+let taskRead = false
+let taskEpoch = 0
+function rememberTask(task: PreparationTask) {
+  taskEpoch++
+  tasks.value = [task, ...tasks.value.filter(entry => entry.projectId !== task.projectId || entry.scopeRef !== task.scopeRef)]
+}
+async function refreshTasks() {
+  if (workspace.value.phase !== 'ready' || taskRead) return
+  taskRead = true
+  const epoch = taskEpoch
+  try {
+    const { items } = await listPreparationTasks()
+    if (epoch !== taskEpoch) return
+    const completed = items.some(item => item.state === 'complete' && tasks.value.some(prior =>
+      prior.projectId === item.projectId && prior.scopeRef === item.scopeRef && taskActive(prior)))
+    tasks.value = items
+    taskError.value = ''
+    if (completed) insightRefresh.value++
+  } catch (error) {
+    taskError.value = explainPracticeError(error, '无法读取后台任务。')
+  } finally { taskRead = false }
+}
+function openTasks() {
+  taskPanel.value?.showPopover()
+  void refreshTasks()
+}
+async function pauseTask(task: PreparationTask) {
+  try {
+    const result = await pausePreparationTask(task)
+    if (result.task) rememberTask(result.task)
+    void refreshTasks()
+  } catch (error) { taskError.value = explainPracticeError(error, '无法暂停任务。') }
+}
+function openTask(task: PreparationTask) {
+  if (activeCheck.value || (live.value && (live.value.review || live.value.interview || !taskActive(liveTask.value))) || !canLeaveSummary()) return
+  const entry = workspace.value.projects.find(p => p.projectId === task.projectId)
+  if (!entry) { taskError.value = '找不到任务对应的项目。'; return }
+  taskPanel.value?.hidePopover()
+  if (live.value && liveTask.value === task) return
+  showProject(entry)
+  openLive(task.scopeRef)
+}
 const insightProject = computed(() => activeCheck.value?.project ?? project.value?.projectId ?? '')
 const canShowInsights = computed(() => Boolean(insightProject.value && !showingSettings.value &&
-  workspace.value.phase === 'ready' && (!live.value || (!live.value.review && live.value.scope === insightView.value?.scope.scopeRef))))
-const liveHistory = ref<PracticeHistory>()
+  workspace.value.phase === 'ready' && (!live.value || (!live.value.interview && !live.value.review && live.value.scope === insightView.value?.scope.scopeRef))))
 watch(insightProject, async (id, _previous, cleanup) => {
   currentMaterial.value = ''
   retestError.value = ''
@@ -177,15 +250,35 @@ watch([drawer, insightOpen, evidence, compact, graphExpanded], ([dialog, open, p
     modalInsights = modal
   }
 }, { flush: 'post' })
-const liveOffset = ref(0)
 function openLive(scope: string, review = false, index?: number, retest = false) {
   if (!canLeaveSummary()) return
   viewedSavepoint.value = undefined
   live.value = { scope, review, index, retest }
 }
+const canStartDailyFromInsights = computed(() => Boolean(project.value && !activeCheck.value && !live.value &&
+  !editedScope.value && !navigating.value && insightView.value?.scope.ready.length))
+function startDailyFromInsights() {
+  const scope = insightView.value?.scope
+  if (!scope || !canStartDailyFromInsights.value) return
+  openLive(scope.scopeRef)
+  if (live.value && (compact.value || graphExpanded.value)) {
+    graphExpanded.value = false
+    if (compact.value) toggleInsights(false)
+  }
+}
+function openInterview(scope: string, roundId?: string, review = false) {
+  if (!canLeaveSummary()) return
+  viewedSavepoint.value = undefined
+  live.value = { scope, roundId, interview: true, review }
+}
+function leaveInterview(returnToProject: boolean) {
+  if (returnToProject) live.value = undefined
+  else leaveLive()
+}
 function leaveLive() {
+  const kind = live.value?.interview ? 'interview' : 'daily'
   live.value = undefined
-  void openHistory()
+  void openHistory(kind, historyMode.value)
 }
 const historyLoading = ref(false)
 const historyFailure = ref('')
@@ -206,10 +299,12 @@ function canLeaveSummary() {
 }
 function chooseProject(entry?: Project) {
   if (!canLeaveSummary()) return
+  showProject(entry)
+}
+function showProject(entry?: Project) {
   project.value = entry
   historyMode.value = false
-  history.value = undefined
-  liveHistory.value = undefined
+  records.value = []
   viewedSavepoint.value = undefined
   showingSettings.value = false
   historyFailure.value = ''
@@ -226,22 +321,24 @@ function exitCheck() {
   activeCheck.value = undefined
   sessionStorage.removeItem(activeCheckKey)
 }
-async function openHistory(offset = 0) {
+async function openHistory(kind: HistoryKind = 'daily', preserve = false) {
   if (!project.value || historyLoading.value) return
+  if (!preserve || kind !== historyKind.value) {
+    historyQuery.value = ''
+    historyPage.value = 0
+  }
+  historyKind.value = kind
   historyLoading.value = true
   historyFailure.value = ''
   viewedSavepoint.value = undefined
   historyMode.value = true
+  records.value = []
   try {
     const id = project.value.projectId
-    const [local, online] = await Promise.allSettled([
-      listSessionHistory({ projectId: id, requestId: crypto.randomUUID() }),
-      practice<PracticeHistory>(id, '', 'history', offset),
-    ])
-    history.value = local.status === 'fulfilled' ? local.value : undefined
-    liveHistory.value = online.status === 'fulfilled' ? online.value : undefined
-    liveOffset.value = offset
-    if (!history.value || !liveHistory.value) historyFailure.value = '部分记录加载失败，请重新进入历史记录。'
+    const result = await projectHistory(id)
+    records.value = result.rows
+    historyPage.value = Math.min(historyPage.value, Math.max(0, Math.ceil(filtered.value.length / pageSize) - 1))
+    if (result.dailyFailed || result.interviewFailed) historyFailure.value = '部分记录加载失败，请重新进入历史记录。'
   } catch {
     historyFailure.value = '历史记录暂时无法读取，请稍后重试。'
   } finally { historyLoading.value = false }
@@ -255,6 +352,8 @@ async function viewSavepoint(entry: HistoryPage['items'][number]) {
     summaryDraft.value = viewedSavepoint.value.summaryMarkdown ?? ''
     summarySavedDraft.value = summaryDraft.value
     summaryMessage.value = ''
+    await nextTick()
+    desk.value?.querySelector('.savepoint-view')?.scrollIntoView({ block: 'start' })
   } catch { historyFailure.value = '保存点暂时无法读取。' }
   finally { historyLoading.value = false }
 }
@@ -319,7 +418,7 @@ async function reloadSummary() {
   summaryBusy.value = true
   try {
     if (await loadSummaryIntoView(true)) {
-      summaryMessage.value = summaryDraft.value ? '已读取最新本地总结。' : '总结尚未生成，请稍后重试。'
+      summaryMessage.value = summaryDraft.value ? summaryOutputMessage(viewedSavepoint.value?.outputStatus) || '已读取最新本地总结。' : '总结尚未生成，请稍后重试。'
     }
   } finally { summaryBusy.value = false }
 }
@@ -328,7 +427,7 @@ async function saveSummary() {
   summaryBusy.value = true
   summaryMessage.value = ''
   try {
-    await updateSavedSummary({
+    const updated = await updateSavedSummary({
       projectId: project.value.projectId, sessionId: viewedSavepoint.value.sessionId,
       savepointId: viewedSavepoint.value.savepointId, expectedSummaryVersion: viewedSavepoint.value.summaryVersion,
       action: 'EDIT', markdown: summaryDraft.value,
@@ -337,7 +436,7 @@ async function saveSummary() {
     if (await loadSummaryIntoView(false)) {
       summarySavedDraft.value = savedText
       summaryDraft.value = savedText
-      summaryMessage.value = '总结已保存在本机。'
+      summaryMessage.value = summaryOutputMessage(updated.outputStatus) || '总结已保存在本机。'
     } else summaryMessage.value = '总结已提交，但读取新版本失败。请刷新状态核对。'
   } catch {
     summaryMessage.value = '保存未确认。编辑稿已保留，请刷新保存点版本后再决定是否重试。'
@@ -421,55 +520,117 @@ watch(() => [insightProject.value, insightView.value?.scope.scopeRef, activeChec
   evidenceError.value = ''
 })
 const projectName = ref('')
-const nameField = ref<HTMLInputElement>()
+const createDialog = ref<HTMLDialogElement>()
 const sidebar = ref(true)
-const asList = ref(false)
-const query = ref('')
+type ThemeMode = 'system' | 'light' | 'dark'
+const themeMode = ref<ThemeMode>('system')
+const themeMedia = typeof window === 'undefined' ? undefined : window.matchMedia('(prefers-color-scheme: dark)')
+function applyTheme() {
+  if (typeof document === 'undefined') return
+  const dark = themeMode.value === 'dark' || (themeMode.value === 'system' && Boolean(themeMedia?.matches))
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+  document.documentElement.dataset.themeMode = themeMode.value
+}
+try {
+  const savedTheme = localStorage.getItem('knowrift-theme')
+  if (savedTheme === 'system' || savedTheme === 'light' || savedTheme === 'dark') themeMode.value = savedTheme
+} catch { /* Use system theme when storage is unavailable. */ }
+watch(themeMode, mode => {
+  try { localStorage.setItem('knowrift-theme', mode) } catch { /* Theme still applies for this session. */ }
+  applyTheme()
+})
+function followSystemTheme() { if (themeMode.value === 'system') applyTheme() }
+applyTheme()
+onMounted(() => themeMedia?.addEventListener('change', followSystemTheme))
+onUnmounted(() => themeMedia?.removeEventListener('change', followSystemTheme))
 const recentIds = ref<string[]>([])
 try {
   const saved = JSON.parse(localStorage.getItem('knowrift-recent-projects') ?? '[]')
   if (Array.isArray(saved)) recentIds.value = saved.filter(id => typeof id === 'string')
 } catch { /* Use the default project order. */ }
-const recentPracticeId = ref('')
-try { recentPracticeId.value = localStorage.getItem('knowrift-recent-practice') ?? '' } catch { /* Desktop storage unavailable. */ }
-const recentPractice = computed(() => workspace.value.projects.find(p => p.projectId === recentPracticeId.value))
-const recentProjects = computed(() => recentIds.value.slice(0,4)
-  .flatMap(id => workspace.value.projects.filter(p => p.projectId === id)))
-watch([project, activeCheck, live], ([entry, check, practice]) => {
+watch(project, entry => {
   if (!entry) return
-  recentIds.value = [entry.projectId, ...recentIds.value.filter(id => id !== entry.projectId)].slice(0,12)
-  try { localStorage.setItem('knowrift-recent-projects', JSON.stringify(recentIds.value)) } catch { /* Desktop storage unavailable. */ }
-  if (check || (practice && !practice.review)) {
-    recentPracticeId.value = entry.projectId
-    try { localStorage.setItem('knowrift-recent-practice',entry.projectId) } catch { /* Desktop storage unavailable. */ }
-  }
+  recentIds.value = [entry.projectId, ...recentIds.value.filter(id => id !== entry.projectId)]
+  try { localStorage.setItem('knowrift-recent-projects', JSON.stringify(recentIds.value)) } catch { /* Storage unavailable. */ }
 }, { flush: 'sync' })
-async function resumeRecent() {
-  const recent = recentPractice.value
-  if (!recent) return
-  chooseProject(recent)
-  if (project.value?.projectId === recent.projectId) await openHistory()
+
+async function openActivity(entry: Project, row: HistoryRow) {
+  chooseProject(entry)
+  if (project.value?.projectId !== entry.projectId) return
+  const { interview, practice, session } = row
+  if (interview) openInterview(interview.scope, interview.id, interview.finished)
+  else if (practice) openLive(practice.scopeRef, !practice.current)
+  else if (session) {
+    await openHistory(row.kind)
+    if (session.activeDraftId) void restoreActive(session)
+    else if (session.status === 'SAVED_INCOMPLETE') void continueSaved(session)
+    else void viewSavepoint(session)
+  }
 }
-const projects = computed(() => workspace.value.projects.filter(p =>
-  p.name.toLowerCase().includes(query.value.trim().toLowerCase())))
-async function newProject() {
-  chooseProject()
-  await nextTick()
-  nameField.value?.focus()
+function newProject() {
+  createFailure.value = ''
+  createDialog.value?.showModal()
+}
+function cancelCreation() {
+  if (creating.value || choosingProjectFolder.value) return
+  createDialog.value?.close()
+  projectName.value = ''
+  projectFolder.value = undefined
 }
 const creating = ref(false)
 const createFailure = ref('')
-let creation: { name: string; key: string } | undefined
+const projectFolder = ref<ProjectFolderSelection>()
+const choosingProjectFolder = ref(false)
+const outputFolder = ref<string | null>(null)
+const outputError = ref('')
+let creation: { name: string; key: string; token?: string } | undefined
+watch(() => project.value?.projectId, async (projectId, _prior, cleanup) => {
+  let current = true
+  cleanup(() => { current = false })
+  outputFolder.value = null
+  outputError.value = ''
+  if (!projectId) return
+  try {
+    const folder = await projectOutputFolder(projectId)
+    if (current) outputFolder.value = folder
+  } catch (error) {
+    if (current) outputError.value = materialMessage(error)
+  }
+})
+async function selectProjectFolder() {
+  if (choosingProjectFolder.value || creating.value) return
+  choosingProjectFolder.value = true
+  createFailure.value = ''
+  try {
+    const selected = await pickProjectFolder()
+    if (selected) projectFolder.value = selected
+  } catch (error) {
+    createFailure.value = materialMessage(error)
+  } finally { choosingProjectFolder.value = false }
+}
+async function openProjectOutput() {
+  const projectId = project.value?.projectId
+  if (!projectId) return
+  outputError.value = ''
+  try { await projectOutputFolder(projectId,true) }
+  catch (error) {
+    if (project.value?.projectId === projectId) outputError.value = materialMessage(error)
+  }
+}
 
 async function addProject() {
   const name = projectName.value.trim()
-  if (!name || creating.value) return
+  if (!name || choosingProjectFolder.value || !canLeaveSummary()) return
   creating.value = true
   createFailure.value = ''
   try {
-    if (creation?.name !== name) creation = { name, key: crypto.randomUUID() }
-    project.value = await createProject(name, creation.key)
+    const token = projectFolder.value?.token
+    if (creation?.name !== name || creation.token !== token) creation = { name, token, key: crypto.randomUUID() }
+    const created = await createProject(name, creation.key, token)
+    showProject(created)
+    createDialog.value?.close()
     projectName.value = ''
+    projectFolder.value = undefined
     creation = undefined
     await retryCore()
     await refreshWorkspace()
@@ -539,10 +700,12 @@ onMounted(() => {
   mounted = true
   void check()
   timer = setInterval(() => void refreshWorkspace(), 750)
+  taskTimer = setInterval(() => void refreshTasks(), 1500)
 })
 onUnmounted(() => {
   mounted = false
   clearInterval(timer)
+  clearInterval(taskTimer)
 })
 </script>
 
@@ -566,6 +729,13 @@ onUnmounted(() => {
         <small v-if="!workspace.projects.length" class="empty-side">暂无项目</small>
         <button class="settings-link" :disabled="navigating" :aria-current="showingSettings ? 'page' : undefined"
                 @click="showingSettings = !showingSettings"><Glyph name="settings" />{{ showingSettings ? '返回工作区' : '打开模型设置' }}</button>
+        <label class="theme-control"><Glyph name="moon" /><span>外观</span>
+          <select v-model="themeMode" aria-label="外观主题">
+            <option value="system">跟随系统</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
+        </label>
       </template>
     </aside>
     <aside v-if="!compact && (activeCheck || (live && !live.review))" class="practice-rail" aria-label="本轮导航">
@@ -586,6 +756,10 @@ onUnmounted(() => {
         <p v-else class="rail-note">资料就绪后显示题目进度。</p>
         <p class="rail-note">追问仍属于当前题。保存并退出后，可从历史继续。</p>
       </template>
+      <template v-else-if="live?.interview">
+        <p class="rail-note">面试模拟 · 3 道主问题，每题最多追问一次。</p>
+        <p class="rail-note">可随时保存退出。结束面试后查看回答、点评与资料依据。</p>
+      </template>
       <template v-else>
         <p class="rail-note">DeepSeek 逐题练习。可在中间查看题号和本段原文。</p>
         <p class="rail-note">发送原文或回答前会要求确认。</p>
@@ -598,10 +772,23 @@ onUnmounted(() => {
         <button v-if="!activeCheck && !live && (project || showingSettings)" class="crumb" :disabled="navigating" @click="chooseProject()">工作台</button>
         <Glyph v-if="!activeCheck && !live && (project || showingSettings)" name="arrow" />
         <h1 id="title">{{ activeCheck ? (project?.name || '知隙') : showingSettings ? '模型设置' : project ? project.name : '工作台' }}</h1>
-        <span :class="{ online: workspace.phase === 'ready' }" role="status">{{ coreLabel }}</span>
+        <button class="runtime-toggle" popovertarget="runtime" title="运行状态" :class="{ online: workspace.phase === 'ready' }">{{ coreLabel }}</button>
+        <button v-if="workspace.phase === 'ready'" class="tasks-trigger" type="button" popovertarget="preparation-tasks"
+          :aria-label="activeTaskCount ? `后台任务，${activeTaskCount} 个进行中` : undefined" @click="refreshTasks">
+          <Glyph name="list" />后台任务<span v-if="activeTaskCount" class="tasks-count" aria-hidden="true">{{ activeTaskCount }}</span>
+        </button>
         <button v-if="canShowInsights" ref="insightTrigger" class="insight-trigger" :aria-expanded="insightOpen && (!compact || !evidence)" :disabled="compact && !!evidence" @click="toggleInsights(!insightOpen)"><Glyph name="graph" />学习洞察</button>
       </header>
-      <article v-if="evidence" ref="evidenceTarget" tabindex="-1" class="material-original evidence-reader"
+      <div id="preparation-tasks" ref="taskPanel" popover class="task-popover">
+        <PreparationTaskPanel :tasks="tasks" :name="id => workspace.projects.find(p => p.projectId === id)?.name ?? '项目不可用'"
+          :error="taskError" :can-open="!activeCheck && (!live || Boolean(liveTask && !live.interview && !live.review && taskActive(liveTask)))"
+          @open="openTask" @pause="pauseTask" @close="taskPanel?.hidePopover()" />
+      </div>
+      <div v-if="evidence && !('fragments' in evidence)" ref="evidenceTarget" tabindex="-1" @keydown.esc.stop.prevent="closeEvidence">
+        <MaterialDetail :key="evidence.revisionId" :project-id="insightProject" :material="evidence"
+                        initial="source" @close="closeEvidence" />
+      </div>
+      <article v-else-if="evidence" ref="evidenceTarget" tabindex="-1" class="material-original evidence-reader"
                aria-labelledby="evidence-title" @keydown.esc.stop.prevent="closeEvidence">
         <header class="project-actions">
           <div><small>{{ previewFormat === 'pdf' || previewFormat === 'word' ? '文件依据' : '资料原文' }}</small><h2 id="evidence-title">{{ evidence.displayName }}</h2></div>
@@ -617,7 +804,10 @@ onUnmounted(() => {
         <section v-for="fragment in evidence.fragments" :key="fragment.fragmentId">
           <h3>{{ fragment.fragmentId === evidencePoint?.fragment && evidenceLocation
             ? evidenceLocation.label : fragment.headingPath.join(' / ') || '正文' }}</h3>
-          <template v-if="fragment.fragmentId === evidencePoint?.fragment && evidenceExcerpt">
+          <MarkdownReader v-if="previewFormat === 'markdown'" :image-origin="fragment.imageOrigin"
+                          :text="fragment.body" :project="insightProject" :revision="evidence.revisionId"
+                          :first-line="fragment.lineStart" :citation="fragment.fragmentId === evidencePoint?.fragment ? evidenceLocation?.match : undefined" />
+          <template v-else-if="fragment.fragmentId === evidencePoint?.fragment && evidenceExcerpt">
             <pre>{{ evidenceExcerpt.before }}<mark>{{ evidenceExcerpt.text }}</mark>{{ evidenceExcerpt.after }}</pre>
             <button v-if="evidenceExcerpt.shortened" class="secondary" type="button" :aria-expanded="evidenceExpanded"
                     @click="evidenceExpanded = !evidenceExpanded">{{ evidenceExpanded ? '只看引文附近' : '展开整个片段' }}</button>
@@ -633,86 +823,76 @@ onUnmounted(() => {
       <DailyCheck v-if="activeCheck" :key="activeCheck.session" :project="activeCheck.project" :session="activeCheck.session"
                   :ready="workspace.phase === 'ready'" @exit="exitCheck" @insights="insightRefresh++" @progress="dailyProgress = $event" />
       <ModelSettings v-if="workspace.phase === 'ready' && showingSettings" />
-      <LivePractice v-if="project && live" :project-id="project.projectId" :scope-ref="live.scope"
-                    :review="live.review" :initial-index="live.index" :initial-retest="live.retest" @exit="leaveLive" @insights="insightRefresh++" />
+      <InterviewPractice v-if="project && live?.interview" :project-id="project.projectId" :scope-ref="live.scope"
+                         :round-id="live.roundId" @exit="leaveInterview" />
+      <LivePractice v-else-if="project && live" :project-id="project.projectId" :scope-ref="live.scope"
+                    :key="project.projectId + '/' + live.scope" :task="liveTask"
+                    :review="live.review" :initial-index="live.index" :initial-retest="live.retest" @exit="leaveLive" @insights="insightRefresh++"
+                    @task="rememberTask" @tasks="openTasks" />
       <template v-if="workspace.phase === 'ready' && !showingSettings && !activeCheck && !live">
         <nav v-if="project" class="project-actions tabs" aria-label="项目视图">
           <button type="button" :aria-pressed="!historyMode" :disabled="navigating" @click="historyMode && chooseProject(project)"><Glyph name="folder" />{{ historyMode ? '返回项目' : '项目资料' }}</button>
           <button type="button" :aria-pressed="historyMode" :disabled="navigating" @click="!historyMode && openHistory()"><Glyph name="history" />历史记录</button>
+          <button v-if="outputFolder" type="button" :title="outputFolder" @click="openProjectOutput"><Glyph name="folder" />打开知隙输出</button>
         </nav>
-        <div v-else class="welcome">
-          <div class="workspace-heading"><span><Glyph name="home" /> 个人工作台</span><h2>学习工作台</h2><p>整理资料、检验理解，回到原文补上盲点。</p></div>
-          <section v-if="recentPractice && !query" class="resume-project">
-            <span class="tile"><Glyph name="history" /></span>
-            <span><small>最近练习</small><strong>{{ recentPractice.name }}</strong></span>
-            <button class="secondary" @click="resumeRecent">查看练习记录 <Glyph name="arrow" /></button>
-          </section>
-          <nav v-if="recentProjects.length && !query" class="recent-projects" aria-label="最近项目">
-            <small>最近打开</small>
-            <button v-for="entry in recentProjects" :key="entry.projectId" class="secondary" @click="chooseProject(entry)"><Glyph name="folder" />{{ entry.name }}</button>
-          </nav>
-          <section class="launch">
-            <h2>{{ workspace.projects.length ? '添加项目' : '创建第一个学习项目' }}</h2>
-            <p>按课程或主题整理资料，随时练习和复盘。</p>
-            <form class="project-actions project-create" @submit.prevent="addProject">
-              <label><Glyph name="folder" /><input ref="nameField" aria-label="项目名称" v-model="projectName" maxlength="120" required placeholder="输入项目名称，例如操作系统" /></label>
-              <button type="submit" :disabled="creating || !projectName.trim()"><Glyph name="plus" />{{ creating ? '创建中…' : '创建项目' }}</button>
-            </form>
-            <p v-if="createFailure" class="feedback failed" role="alert">{{ createFailure }}</p>
-          </section>
-          <header class="library">
-            <h2>我的项目 <small>{{ workspace.projects.length }}</small></h2>
-            <template v-if="workspace.projects.length">
-              <label><Glyph name="search" /><input v-model="query" type="search" aria-label="搜索项目" placeholder="搜索项目" /></label>
-              <div class="switch">
-                <button v-for="list in [false,true]" :key="String(list)" :aria-label="list ? '列表视图' : '卡片视图'" :aria-pressed="asList === list" @click="asList=list"><Glyph :name="list ? 'list' : 'grid'" /></button>
-              </div>
-            </template>
-          </header>
-          <ul v-if="projects.length" class="library-grid" :class="{ rows: asList }">
-            <li v-for="entry in projects" :key="entry.projectId">
-              <button :title="entry.name" :disabled="navigating" @click="chooseProject(entry)">
-                <span class="tile"><Glyph name="book" /></span><strong>{{ entry.name }}</strong><Glyph name="arrow" />
-              </button>
-            </li>
-          </ul>
-          <div v-else class="empty">
-            <Glyph :name="workspace.projects.length ? 'search' : 'folder'" />
-            <strong>{{ workspace.projects.length ? '没有匹配的项目' : '还没有学习项目' }}</strong>
-            <button v-if="workspace.projects.length" class="secondary" @click="query=''">清空搜索</button>
-            <p v-else>在上方创建项目后，就可以导入学习资料了。</p>
-          </div>
+        <ProjectLibrary v-else :projects="workspace.projects" :recent="recentIds" :busy="navigating"
+                        @create="newProject" @open="chooseProject" @activity="openActivity" />
+        <div v-if="project && outputError" class="project-actions project-output-choice">
+          <p v-if="outputError" class="feedback failed" role="alert">{{ outputError }}</p>
         </div>
-        <ProjectMaterials v-if="project && !historyMode" :key="project.projectId" :project="project" @check="enterCheck" @live="openLive" @scope="readScope" @material="currentMaterial = $event" />
+        <ProjectMaterials v-if="project && !historyMode" :key="project.projectId" :project="project" @interview="openInterview" @live="openLive" @scope="readScope" @material="currentMaterial = $event" />
         <section v-if="project && historyMode" aria-label="历史记录" class="session-history">
-          <h2>检验历史</h2>
+          <div class="history-tools">
+            <div class="history-switch" role="group" aria-label="记录类型">
+              <button type="button" :aria-pressed="historyKind === 'daily'" @click="changeHistory('daily')">检验历史</button>
+              <button type="button" :aria-pressed="historyKind === 'interview'" @click="changeHistory('interview')">面试历史</button>
+            </div>
+            <label class="history-search">
+              <Glyph name="search" />
+              <input type="search" v-model="historyQuery" aria-label="搜索历史记录" placeholder="按名称、日期或时间搜索" />
+            </label>
+          </div>
           <p v-if="historyLoading" role="status">正在读取历史记录…</p>
           <p v-if="historyFailure" class="feedback failed" role="alert">{{ historyFailure }}</p>
-          <ul v-if="history?.items.length || liveHistory?.items.length" aria-label="检验历史">
-            <li v-for="row in liveHistory?.items" :key="row.scopeRef" class="project-actions">
-              <span><strong>DeepSeek · {{ row.title }}</strong> · 范围 {{ row.version }}
-                <small>{{ row.done === row.total ? '已完成' : `待续 ${row.total - row.done} 题` }} {{ row.done }}/{{ row.total }} · 首答正确 {{ row.correct }} 题 · 纠正 {{ row.fixed }} 题{{ row.current ? '' : ' · 旧范围' }}</small>
-                <small v-if="row.retested">复测正确 {{ row.retestCorrect }}/{{ row.retested }} 题</small>
-                <small v-if="row.metrics">必备要点覆盖率无法可靠计算 · 答对题比例 {{ row.metrics.supportedQuestionRate.available ? `${(row.metrics.supportedQuestionRate.ratio! * 100).toFixed(0)}%（${row.metrics.supportedQuestionRate.numerator}/${row.metrics.supportedQuestionRate.denominator}）` : '无法计算' }} · 清单进度 {{ row.metrics.checklistProgress.numerator }}/{{ row.metrics.checklistProgress.denominator }} · 追问 {{ row.metrics.followUpCount.value }} 次</small>
-                <small v-if="row.metrics">逐题用时与本轮用时 {{ row.metrics.questionElapsedMs.available && row.metrics.roundElapsedMs.available ? '已记录' : '既有数据缺少可靠计时' }} · 独立作答 {{ row.metrics.answerModes.independent }} 次 · 辅助作答 {{ row.metrics.answerModes.assisted }} 次</small>
-              </span>
-              <button type="button" class="secondary" :disabled="historyLoading" @click="openLive(row.scopeRef,true)">只读查看</button>
-              <button v-if="row.current" type="button" :disabled="historyLoading" @click="openLive(row.scopeRef)">{{ row.done < row.total ? '继续此检验' : '纠错与总结' }}</button>
-            </li>
-            <li v-for="entry in history?.items" :key="entry.sessionId + ':' + entry.headSavepointId" class="project-actions">
-              <span><strong>{{ entry.topic }}</strong> · {{ entry.status === 'SAVED_INCOMPLETE' ? '未完成' : entry.status === 'RECOVERABLE' ? '可恢复' : entry.status === 'CHECK_RECEIPT' ? '需核对回执' : '已结束' }}<small v-if="entry.savedAtMs">{{ new Date(entry.savedAtMs).toLocaleString('zh-CN') }}</small></span>
-              <button v-if="entry.headSavepointId" type="button" class="secondary"
-                      :disabled="historyLoading" @click="viewSavepoint(entry)">只读查看</button>
-              <button v-if="entry.activeDraftId" type="button" class="secondary"
-                      :disabled="historyLoading" @click="restoreActive(entry)">恢复草稿</button>
-              <button v-if="entry.status === 'SAVED_INCOMPLETE' && entry.headSavepointId" type="button"
-                      :disabled="historyLoading" @click="continueSaved(entry)">继续此检验</button>
+          <p v-if="!historyLoading" class="notice" role="status">{{ historyQuery.trim() ? '匹配' : '共' }} {{ filtered.length }} 条 · 最新在前</p>
+          <ul v-if="visibleRecords.length" :aria-label="historyKind === 'daily' ? '检验历史' : '面试历史'">
+            <li v-for="{ key, name, date, interview, practice: row, session: entry } in visibleRecords" :key="key" class="project-actions">
+              <div class="history-info">
+                <strong>{{ name }}</strong>
+                <template v-if="interview"> · {{ interview.finished ? '已结束' : '待继续' }}</template>
+                <template v-else-if="row"> · DeepSeek · 范围 {{ row.version }}</template>
+                <template v-else-if="entry"> · {{ entry.status === 'SAVED_INCOMPLETE' ? '未完成' : entry.status === 'RECOVERABLE' ? '可恢复' : entry.status === 'CHECK_RECEIPT' ? '需核对回执' : '已结束' }}</template>
+                <small>{{ date }}<template v-if="interview"> · 已回答 {{ interview.count }} 次（含追问）</template></small>
+                <template v-if="row">
+                  <small>{{ row.done === row.total ? '已完成' : `待续 ${row.total - row.done} 题` }} {{ row.done }}/{{ row.total }} · 首答正确 {{ row.correct }} 题 · 纠正 {{ row.fixed }} 题{{ row.current ? '' : ' · 旧范围' }}</small>
+                  <details v-if="row.metrics || row.retested" class="history-metrics">
+                    <summary>检验详情</summary>
+                    <small v-if="row.retested">复测正确 {{ row.retestCorrect }}/{{ row.retested }} 题</small>
+                    <small v-if="row.metrics">必备要点覆盖率无法可靠计算 · 答对题比例 {{ row.metrics.supportedQuestionRate.available ? `${(row.metrics.supportedQuestionRate.ratio! * 100).toFixed(0)}%（${row.metrics.supportedQuestionRate.numerator}/${row.metrics.supportedQuestionRate.denominator}）` : '无法计算' }} · 清单进度 {{ row.metrics.checklistProgress.numerator }}/{{ row.metrics.checklistProgress.denominator }} · 追问 {{ row.metrics.followUpCount.value }} 次</small>
+                    <small v-if="row.metrics">逐题用时与本轮用时 {{ row.metrics.questionElapsedMs.available && row.metrics.roundElapsedMs.available ? '已记录' : '既有数据缺少可靠计时' }} · 独立作答 {{ row.metrics.answerModes.independent }} 次 · 辅助作答 {{ row.metrics.answerModes.assisted }} 次</small>
+                  </details>
+                </template>
+              </div>
+              <button v-if="interview" class="secondary" :disabled="historyLoading" @click="openInterview(interview.scope,interview.id,interview.finished)">
+                {{ interview.finished ? '查看面试复盘' : '继续面试' }}
+              </button>
+              <template v-if="row">
+                <button class="secondary" :disabled="historyLoading" @click="openLive(row.scopeRef,true)">只读查看</button>
+                <button v-if="row.current" :disabled="historyLoading" @click="openLive(row.scopeRef)">{{ row.done < row.total ? '继续此检验' : '纠错与总结' }}</button>
+              </template>
+              <template v-if="entry">
+                <button v-if="entry.headSavepointId" class="secondary" :disabled="historyLoading" @click="viewSavepoint(entry)">{{ row ? '查看保存点' : '只读查看' }}</button>
+                <button v-if="entry.activeDraftId && !row?.current" class="secondary" :disabled="historyLoading" @click="restoreActive(entry)">恢复草稿</button>
+                <button v-if="entry.status === 'SAVED_INCOMPLETE' && entry.headSavepointId && !row?.current"
+                        :disabled="historyLoading" @click="continueSaved(entry)">继续此检验</button>
+              </template>
             </li>
           </ul>
-          <p v-else-if="history && liveHistory" class="notice">暂无历史记录。</p>
-          <div v-if="liveOffset || liveHistory?.more" class="project-actions">
-            <button :disabled="!liveOffset || historyLoading" @click="openHistory(liveOffset-20)">较新的模型练习</button>
-            <button :disabled="!liveHistory?.more || historyLoading" @click="openHistory(liveOffset+20)">较早的模型练习</button>
+          <p v-else-if="!historyLoading && !historyFailure" class="insight-note">{{ historyQuery.trim() ? '没有匹配的历史记录，请换个名称或时间试试。' : historyKind === 'daily' ? '暂无检验记录。' : '暂无面试记录。' }}</p>
+          <div v-if="filtered.length > pageSize" class="project-actions history-pages">
+            <button class="secondary" :disabled="!historyPage" @click="historyPage--">上一页</button>
+            <small>第 {{ historyPage + 1 }} / {{ Math.ceil(filtered.length / pageSize) }} 页</small>
+            <button class="secondary" :disabled="(historyPage + 1) * pageSize >= filtered.length" @click="historyPage++">下一页</button>
           </div>
           <article v-if="viewedSavepoint" aria-label="只读保存点" class="savepoint-view">
             <h3>{{ viewedSavepoint.mode === 'DAILY' ? '日常检验' : '模拟面试' }} · {{ viewedSavepoint.finished ? '已结束' : '进度版' }}</h3>
@@ -733,7 +913,7 @@ onUnmounted(() => {
                 </ul>
               </li>
             </ol>
-            <section class="summary-editor" aria-label="本地 Markdown 总结">
+            <section v-if="!viewedSavepoint.progressOnly" class="summary-editor" aria-label="本地 Markdown 总结">
               <h4>本地 Markdown 总结</h4>
               <p v-if="viewedSavepoint.audience === 'PROGRESS'" class="notice">进度版只包含已确认的回答和继续位置。</p>
               <p v-if="!viewedSavepoint.summaryMarkdown" class="notice">总结尚未生成或生成失败，可单独重试。</p>
@@ -750,8 +930,8 @@ onUnmounted(() => {
           </article>
         </section>
       </template>
-      <details class="diagnostics" :open="workspace.phase !== 'ready'">
-        <summary>运行状态</summary>
+      <div class="diagnostics" id="runtime" popover="auto">
+      <strong>运行状态</strong>
       <dl aria-live="polite" :aria-busy="checking">
         <div><dt>前端页面</dt><dd class="available">已加载</dd></div>
         <div><dt>桌面宿主</dt><dd :class="host.state">{{ label }}</dd></div>
@@ -768,17 +948,39 @@ onUnmounted(() => {
         </button>
         <small v-if="checkedAt">上次检查 {{ checkedAt }}</small>
       </footer>
-      </details>
+      </div>
       </div>
     </section>
-    <dialog v-if="canShowInsights && (insightOpen || evidence)" :ref="setDrawer"
+    <dialog ref="createDialog" class="create-dialog" aria-labelledby="create-title" @cancel.prevent="cancelCreation">
+      <form @submit.prevent="addProject">
+        <header><h2 id="create-title">新建项目</h2>
+          <button type="button" class="secondary icon-only" aria-label="关闭" :disabled="creating || choosingProjectFolder" @click="cancelCreation"><Glyph name="close" /></button>
+        </header>
+        <label>项目名称<input autofocus aria-label="项目名称" v-model="projectName" maxlength="120" required
+          :disabled="creating || choosingProjectFolder" placeholder="例如操作系统" /></label>
+        <div class="project-actions project-output-choice">
+          <button type="button" class="secondary" :disabled="creating || choosingProjectFolder" @click="selectProjectFolder">
+            <Glyph name="folder" />{{ projectFolder ? '更换项目文件夹' : '选择项目文件夹（可选）' }}
+          </button>
+          <button v-if="projectFolder" type="button" class="secondary" :disabled="creating || choosingProjectFolder" @click="projectFolder = undefined">取消选择</button>
+          <p class="notice">{{ projectFolder?.path ?? '选定文件夹后，总结和导出会保存到里面的「知隙输出」。' }}</p>
+        </div>
+        <p v-if="createFailure" class="feedback failed" role="alert">{{ createFailure }}</p>
+        <footer>
+          <button type="button" class="secondary" :disabled="creating || choosingProjectFolder" @click="cancelCreation">取消</button>
+          <button type="submit" :disabled="creating || choosingProjectFolder || !projectName.trim()">{{ creating ? '创建中…' : '创建项目' }}</button>
+        </footer>
+      </form>
+    </dialog>
+    <dialog v-if="canShowInsights" :ref="setDrawer"
                class="insight-shell" :class="{ 'insight-modal': compact || graphExpanded, 'insight-expanded': graphExpanded }"
                aria-labelledby="insight-title" @cancel.prevent="cancelInsights">
       <StudyInsights :project="insightProject" :scope="insightView?.scope" :materials="insightView?.materials ?? []"
                      :current-material="currentMaterial" :expanded="graphExpanded" :retest-busy="retestBusy" :retest-error="retestError"
                      :changed="editedScope" :refresh="insightRefresh" :practicing="Boolean(activeCheck || live)" :source-error="evidenceError"
                      @close="toggleInsights(false)" @source="openEvidence" @review="openInsightReview"
-                     @retest="retestInsight" @expand="graphExpanded = $event" />
+                     :can-start-daily="canStartDailyFromInsights"
+                     @retest="retestInsight" @expand="graphExpanded = $event" @start-daily="startDailyFromInsights" />
     </dialog>
   </main>
 </template>

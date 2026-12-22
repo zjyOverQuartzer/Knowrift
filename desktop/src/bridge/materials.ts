@@ -52,10 +52,22 @@ export const renderMaterialPdfPage = (projectId: string, revisionId: string, pag
   invoke<ArrayBuffer>('render_material_pdf_page', { projectId, revisionId, page })
 
 export type SearchResult = { revisionId: string; displayName: string; fragmentId: string; lineStart: number; lineEnd: number; imageOrigin?: ImageOrigin; snippet: string; score: number; engine: string }
-export type MaterialSearch = { scopeVersion: number; mode: string; engine: string; results: SearchResult[]; gaps: string[] }
+export type SearchMode = 'KEYWORD_ONLY' | 'HYBRID' | 'SEMANTIC_ONLY'
+export type MaterialSearch = { scopeVersion: number; mode: SearchMode; engine: string; results: SearchResult[]; gaps: string[] }
 
-export const createProject = (name: string, idempotencyKey: string) =>
-  invoke<Project>('create_project', { name, idempotencyKey })
+export type ProjectFolderSelection = { token: string; path: string }
+export const pickProjectFolder = () => invoke<ProjectFolderSelection | null>('pick_project_folder')
+export const projectOutputFolder = (projectId: string, open = false) =>
+  invoke<string | null>('project_output_folder', { projectId, open })
+export const createProject = (name: string, idempotencyKey: string, outputToken?: string) =>
+  invoke<Project>('create_project', { name, idempotencyKey, outputToken })
+
+export function summaryOutputMessage(status?: unknown): string {
+  if (status === 'SAVED') return '总结已写入项目的「知隙输出」。'
+  if (status === 'USER_COPY_PRESERVED') return '已保留你修改的「学习总结.md」。本次版本保存在「知隙输出/导出」。'
+  if (status === 'UNAVAILABLE') return '总结已保存在知隙，项目文件夹暂时无法写入。恢复文件夹后可刷新总结状态重试。'
+  return ''
+}
 
 export const projectMaterials = (projectId: string) =>
   invoke<ProjectMaterials>('project_materials', { projectId })
@@ -72,8 +84,8 @@ export const selectScope = (projectId: string, expectedScopeVersion: number, mat
 export const readOriginal = (projectId: string, revisionId: string, scopeVersion: number, page?: string, fragmentId?: string) =>
   invoke<Original>('read_material_original', { projectId, revisionId, scopeVersion, page, fragmentId })
 
-export const searchMaterials = (projectId: string, scopeVersion: number, query: string) =>
-  invoke<MaterialSearch>('search_materials', { projectId, scopeVersion, query })
+export const searchMaterials = (projectId: string, scopeVersion: number, query: string, mode: SearchMode = 'KEYWORD_ONLY') =>
+  invoke<MaterialSearch>('search_materials', { projectId, scopeVersion, query, mode })
 
 export const markdownImageLabels: Record<MarkdownImage['state'], string> = {
   MISSING: '找不到图片', PREVIEW_ONLY: '图片可预览，内容未提取',
@@ -116,6 +128,11 @@ export function materialMessage(error: unknown): string {
     ORIGINAL_OPEN_FAILED: '系统未能打开原件副本，请检查默认应用或本机权限后重试。',
     FILE_NOT_AUTHORIZED: '文件授权已失效，请重新选择。',
     SOURCE_UNAVAILABLE: '无法读取所选文件，请确认它位于本机且未被占用。',
+    FOLDER_PICKER_UNAVAILABLE: '无法打开项目文件夹选择器。',
+    PROJECT_FOLDER_SELECTION_EXPIRED: '文件夹选择已失效，请重新选择。',
+    PROJECT_OUTPUT_UNAVAILABLE: '无法访问项目的输出目录，请检查本机路径和权限。',
+    PROJECT_OUTPUT_ALREADY_USED: '这个文件夹的「知隙输出」已被使用，请选择其他文件夹。',
+    PROJECT_OUTPUT_BIND_PENDING: '项目已创建，输出目录尚未绑定。请检查目录权限，再点击「创建项目」重试。',
     FILE_PICKER_UNAVAILABLE: '无法打开系统文件选择器。',
     IMPORT_CONFIRMATION_PENDING: '导入结果待确认。再次点击选择文件会先确认本次导入。',
     IMPORT_IN_PROGRESS: '已有文件选择正在进行。',

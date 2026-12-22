@@ -1,5 +1,13 @@
 
 import { invoke } from '@tauri-apps/api/core'
+import { PracticeError, type PracticeDiagnostic } from '../practice-error'
+
+function modelInvoke<T>(command: string, args?: Record<string, unknown>) {
+  return invoke<T & { code?: string; diagnostic?: PracticeDiagnostic }>(command, args).then(result => {
+    if (result.code) throw result.diagnostic ? new PracticeError(result.code, result.diagnostic) : result.code
+    return result
+  })
+}
 
 export interface ProbeReceipt {
   requestId: string
@@ -53,19 +61,19 @@ export interface ModelChange {
   apiKey?: string
 }
 
-export const listModelProfiles = () => invoke<ModelProfiles>('manage_model_profiles', { action: 'list' })
+export const listModelProfiles = () => modelInvoke<ModelProfiles>('manage_model_profiles', { action: 'list' })
 export const readModelProfile = (profileId: string) =>
-  invoke<ModelSettings>('manage_model_profiles', { action: 'read', profileId })
+  modelInvoke<ModelSettings>('manage_model_profiles', { action: 'read', profileId })
 export const activateModelProfile = (profile: ModelProfile, configVersion: number) =>
-  invoke<ModelProfiles>('manage_model_profiles', { action: 'activate', profileId: profile.profileId,
+  modelInvoke<ModelProfiles>('manage_model_profiles', { action: 'activate', profileId: profile.profileId,
     profileRevision: profile.profileRevision, configVersion })
-export const readModelSettings = () => invoke<ModelSettings>('read_model_settings')
-export const saveModelSettings = (change: ModelChange) => invoke<ModelSettings>('save_model_settings', { change })
+export const readModelSettings = () => modelInvoke<ModelSettings>('read_model_settings')
+export const saveModelSettings = (change: ModelChange) => modelInvoke<ModelSettings>('save_model_settings', { change })
 export const toggleModelProbe = (configVersion: number, enabled: boolean) =>
-  invoke<ModelSettings>('enable_model_probe', { configVersion, enabled })
+  modelInvoke<ModelSettings>('enable_model_probe', { configVersion, enabled })
 export const testModelConnection = (view: ModelSettings, requestId: string, confirmed: boolean) =>
-  invoke<{ state: string }>('test_model_connection', { configVersion: view.configVersion, requestId,
+  modelInvoke<{ state: string }>('test_model_connection', { configVersion: view.configVersion, requestId,
     confirmation: { endpoint: view.endpoint, credential: view.keyConfigured, zeroCostConfirmed: confirmed, zeroCostBudget: 0 } })
 
 export const readModelProbeReceipt = (receipt: ProbeReceipt) =>
-  invoke<ProbeReceipt>('read_model_probe_receipt', { configVersion: receipt.configVersion, requestId: receipt.requestId })
+  modelInvoke<ProbeReceipt>('read_model_probe_receipt', { configVersion: receipt.configVersion, requestId: receipt.requestId })

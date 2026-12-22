@@ -82,14 +82,17 @@ pub fn execute(child: &mut Child, instance: &str, root: &Path, op: Operation) ->
             let mut command = json!({"op":"practice","index":p.index,"action":p.action,"projectId":p.project_id,
                 "scopeRef":p.scope_ref,"configVersion":p.config_version,"answer":p.answer,
                 "confirmed":p.confirmed,"digest":p.digest,"requestId":random_hex::<16>()?});
-            if !matches!(p.action.as_str(), "preview" | "history" | "review" | "draft" | "edit" | "rollback-review" | "save-review" | "insights") {
+            if !matches!(p.action.as_str(), "preview" | "history" | "review" | "draft" | "edit" | "rollback-review" | "save-review" | "insights"
+                | "interview-list" | "interview-read" | "interview-save" | "interview-end" | "budget-read" | "budget-save"
+                | "preparation-list" | "preparation-pause") {
                 if !p.confirmed || !matches!(p.action.as_str(), "question" | "evaluate" | "follow" | "correct" | "summary"
-                    | "reassess" | "retest-question" | "retest-answer") {
+                    | "reassess" | "retest-question" | "retest-answer" | "interview-start" | "interview-answer" | "preparation-start") {
                     return Err("INVALID_SETTINGS_REQUEST");
                 }
                 let config = request(child, instance, json!({"op":"read"}))?;
+                if config["diagnostic"].is_object() { return Ok(config); }
                 if config["configVersion"] != p.config_version
-                    || config["provider"] != "DeepSeek"
+                    || config["provider"].as_str().map(|value| !value.eq_ignore_ascii_case("DeepSeek")).unwrap_or(true)
                     || config["endpoint"] != "https://api.deepseek.com"
                     || config["model"] != "deepseek-flash"
                 {
@@ -105,6 +108,7 @@ pub fn execute(child: &mut Child, instance: &str, root: &Path, op: Operation) ->
         Operation::Profile(id) => read_view(child, instance, &dir, json!({"op":"profile","profileId":id})),
         Operation::Activate { profile_id, profile_revision, config_version } => {
             let target = request(child, instance, json!({"op":"profile","profileId":profile_id}))?;
+            if target["diagnostic"].is_object() { return Ok(target); }
             if target["practiceSupported"] != true { return Err("PRACTICE_PROFILE_UNAVAILABLE"); }
             if target["profileRevision"] != profile_revision { return Err("STALE_CONFIG"); }
             let reference = target["credentialRef"].as_str().filter(|s| !s.is_empty()).ok_or("CREDENTIAL_UNAVAILABLE")?;
@@ -205,6 +209,7 @@ pub fn execute(child: &mut Child, instance: &str, root: &Path, op: Operation) ->
 
 fn read_view(child: &mut Child, instance: &str, dir: &Path, command: Value) -> Result<Value> {
     let mut result = request(child, instance, command)?;
+    if result["diagnostic"].is_object() { return Ok(result); }
     let data = result.as_object_mut().ok_or("MODEL_PIPE_FAILED")?;
     let retained = data.remove("retainedCredentials").ok_or("MODEL_PIPE_FAILED")?;
     let retained = retained.as_array().ok_or("MODEL_PIPE_FAILED")?;
@@ -252,11 +257,16 @@ fn request(child: &mut Child, instance: &str, command: Value) -> Result<Value> {
     let reply = pipe_request(child, instance, "model.settings", command)
         .map_err(|_| "MODEL_PIPE_FAILED")?;
     match reply["code"].as_str() {
+        Some(_) if reply["diagnostic"].is_object() => Ok(reply),
         None => Ok(reply),
         Some("INVALID_MODEL_CONFIG") => Err("INVALID_MODEL_CONFIG"),
         Some("INVALID_SETTINGS_REQUEST") => Err("INVALID_SETTINGS_REQUEST"),
         Some("STALE_CONFIG") => Err("STALE_CONFIG"),
         Some("BUDGET_EXHAUSTED") => Err("BUDGET_EXHAUSTED"),
+        Some("INVALID_BUDGET_LIMIT") => Err("INVALID_BUDGET_LIMIT"),
+        Some("PREPARATION_SCOPE_CHANGED") => Err("PREPARATION_SCOPE_CHANGED"),
+        Some("PREPARATION_ALREADY_RUNNING") => Err("PREPARATION_ALREADY_RUNNING"),
+        Some("INTERVIEW_NO_SOURCE") => Err("INTERVIEW_NO_SOURCE"),
         Some("PRACTICE_FAILED") => Err("PRACTICE_FAILED"),
         Some("MODEL_AUTH_REJECTED") => Err("MODEL_AUTH_REJECTED"),
         Some("MODEL_BALANCE_INSUFFICIENT") => Err("MODEL_BALANCE_INSUFFICIENT"),

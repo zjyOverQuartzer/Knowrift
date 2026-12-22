@@ -11,6 +11,7 @@ export interface SessionHistoryItem {
   activeDraftId: string | null
   status: 'CHECK_RECEIPT' | 'RECOVERABLE' | 'SAVED_INCOMPLETE' | 'FINISHED'
   savedAtMs: number | null
+  answeredAtMs?: number | null
 }
 
 export interface HistoryPage {
@@ -28,6 +29,8 @@ export interface SavepointQuestion {
 }
 
 export interface SavepointView {
+  progressOnly?: boolean
+  outputStatus?: string
   sessionId: string
   savepointId: string
   mode: 'DAILY' | 'INTERVIEW'

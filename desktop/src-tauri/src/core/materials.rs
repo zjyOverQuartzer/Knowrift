@@ -643,7 +643,7 @@ fn pdf_page_png(bytes: &[u8], page: u32) -> Result<Vec<u8>, String> {
     render().ok().filter(|image| image.starts_with(b"\x89PNG\r\n\x1a\n")).ok_or_else(|| FAILED.into())
 }
 
-fn open_default_document(copy: &Path) -> Result<(),String> {
+pub(super) fn open_default_document(copy: &Path) -> Result<(),String> {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
     let name: Vec<u16> = copy.as_os_str().encode_wide().chain(Some(0)).collect();
     let verb = [111u16,112,101,110,0];
@@ -660,10 +660,10 @@ fn open_default_document(copy: &Path) -> Result<(),String> {
     }
 }
 
-pub fn search(core: &CoreClient, project: &str, version: u64, text: String) -> Result<Value, String> {
+pub fn search(core: &CoreClient, project: &str, version: u64, text: String, mode: String) -> Result<Value, String> {
     let version = version.to_string();
     core.material_request(&["projects", project, "search"],
-        &[("scopeVersion", version.as_str()), ("q", text.as_str()), ("limit", "8")], None)
+        &[("scopeVersion", version.as_str()), ("q", text.as_str()), ("limit", "8"), ("mode", mode.as_str())], None)
 }
 
 #[cfg(test)]

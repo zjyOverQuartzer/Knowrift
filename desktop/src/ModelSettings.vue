@@ -3,6 +3,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { activateModelProfile, listModelProfiles, readModelProfile, readModelProbeReceipt, saveModelSettings, testModelConnection, toggleModelProbe,
   type ModelChange, type ModelProfile, type ModelProfiles, type ModelSettings, type ProbeReceipt } from './bridge/model-settings'
+import { readLocalBudget, saveLocalBudget, type LocalBudget } from './bridge/practice'
+import { explainPracticeError } from './practice-error'
 
 const current = ref<ModelSettings>()
 const listing = ref<ModelProfiles>()
@@ -24,6 +26,13 @@ const zeroCostConfirmed = ref(false)
 const checkedReceipt = ref<ProbeReceipt>()
 const error = ref('')
 const notice = ref('')
+const budget = ref<LocalBudget>()
+const budgetMode = ref<'limited' | 'unlimited'>('limited')
+const budgetAmount = ref('5.00')
+const budgetError = ref('')
+const budgetNotice = ref('')
+const budgetBusy = ref(false)
+const yuan = (micro: number) => (micro / 1e6).toFixed(2)
 let timer: ReturnType<typeof setInterval>
 let refreshing = false
 
@@ -44,7 +53,35 @@ const messages: Record<string, string> = {
 }
 
 function report(issue: unknown) {
-  error.value = messages[String(issue)] ?? '无法操作模型设置，请检查核心服务并重试。'
+  error.value = explainPracticeError(issue, messages[String(issue)] ?? '无法操作模型设置，请检查核心服务并重试。')
+}
+
+function loadBudget(value: LocalBudget) {
+  budget.value = value
+  budgetMode.value = value.budgetLimit === 0 ? 'unlimited' : 'limited'
+  if (value.budgetLimit) budgetAmount.value = yuan(value.budgetLimit)
+}
+
+async function updateBudget(save = false) {
+  if (budgetBusy.value) return
+  budgetError.value = budgetNotice.value = ''
+  let limit = 0
+  if (save && budgetMode.value === 'limited') {
+    const amount = budgetAmount.value.trim()
+    const [whole, fraction = ''] = amount.split('.')
+    limit = (Number(whole) * 100 + Number(fraction.padEnd(2, '0'))) * 10_000
+    if (!/^\d+(\.\d{1,2})?$/.test(amount) || !Number.isSafeInteger(limit) || limit <= 0) {
+      budgetError.value = '请输入大于零的金额，最多保留两位小数。'
+      return
+    }
+  }
+  budgetBusy.value = true
+  try {
+    loadBudget(save ? await saveLocalBudget(limit) : await readLocalBudget())
+    if (save) budgetNotice.value = '本机预算已保存。'
+  } catch (issue) {
+    budgetError.value = explainPracticeError(issue, save ? '无法保存本机预算，请重新读取后再试。' : '无法读取本机预算，请重试。')
+  } finally { budgetBusy.value = false }
 }
 
 async function run(work: () => Promise<void>) {
@@ -182,6 +219,7 @@ const states: Record<string, string> = {
 
 onMounted(() => {
   void refresh()
+  void updateBudget()
   timer = setInterval(async () => {
     const pending = current.value?.testState === 'DISPATCHING'
       || current.value?.previousReceipts.some(receipt => receipt.state === 'DISPATCHING')
@@ -229,6 +267,34 @@ onUnmounted(() => clearInterval(timer))
         </table>
       </div>
       <p v-if="listing?.cleanupPending" class="feedback">有旧密文等待清理。</p>
+      <section class="local-budget" aria-labelledby="local-budget-heading">
+        <h3 id="local-budget-heading">本机模型预算</h3>
+        <p>日常检验和面试模拟共用本机预算。实际费用由模型服务商计费。</p>
+        <form v-if="budget" @submit.prevent="updateBudget(true)">
+          <p class="budget-status">
+            当前{{ budget.budgetLimit === 0 ? '不限额' : '上限 ' + yuan(budget.budgetLimit) + ' 元' }}
+            · 已预留 {{ yuan(budget.budgetReserved) }} 元
+            <template v-if="budget.budgetLimit > 0"> · 剩余 {{ yuan(budget.remaining) }} 元</template>
+          </p>
+          <div class="budget-fields">
+            <label>预算模式
+              <select v-model="budgetMode" :disabled="budgetBusy">
+                <option value="limited">自定义上限</option>
+                <option value="unlimited">不限额</option>
+              </select>
+            </label>
+            <label v-if="budgetMode === 'limited'">预算上限（元）
+              <input v-model="budgetAmount" inputmode="decimal" :disabled="budgetBusy" required />
+            </label>
+            <button type="submit" :disabled="budgetBusy">保存预算</button>
+          </div>
+          <p v-if="budgetMode === 'unlimited'">不限额时，本机不会因预算停止请求。发送前仍需确认，服务商仍会计费。</p>
+        </form>
+        <p v-else-if="budgetBusy" role="status">正在读取本机预算…</p>
+        <button v-else type="button" class="secondary" @click="updateBudget()">重新读取预算</button>
+        <p v-if="budgetError" class="feedback failed" role="alert">{{ budgetError }}</p>
+        <p v-if="budgetNotice" role="status">{{ budgetNotice }}</p>
+      </section>
     </template>
     <template v-else>
     <button type="button" class="secondary model-back" :disabled="busy" @click="back">返回列表</button>
@@ -319,4 +385,10 @@ onUnmounted(() => clearInterval(timer))
 .model-back { margin-bottom:.8rem; }
 .probe-target { overflow-wrap: anywhere; }
 .probe-actions { display: flex; flex-wrap: wrap; gap: 0.55rem; }
+.local-budget { margin-top: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); color: var(--ink); }
+.local-budget h3 { margin: 0; }
+.local-budget p { margin: 0.5rem 0; }
+.budget-fields { display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: end; }
+.budget-fields label { display: grid; gap: 0.25rem; }
+.budget-fields :is(input,select) { min-height: 2.3rem; width: 10rem; padding: 0.35rem 0.55rem; border: 1px solid var(--line); border-radius: 6px; background: var(--control); color: var(--ink); }
 </style>

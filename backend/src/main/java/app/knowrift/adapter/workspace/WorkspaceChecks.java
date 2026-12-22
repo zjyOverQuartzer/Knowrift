@@ -48,8 +48,9 @@ final class WorkspaceChecks implements Checks {
     }
 
     private record Row(String session, String draft, long cv, long cp, long elapsed, String base, ObjectNode position) {}
-    record Source(String revision, String fragment, String markdown, int start, int end) {
-        Source(String revision, String fragment, String markdown) { this(revision,fragment,markdown,0,markdown.length()); }
+    record Source(String revision, String fragment, String markdown, int start, int end, boolean semantic) {
+        Source(String revision, String fragment, String markdown) { this(revision,fragment,markdown,0,markdown.length(),false); }
+        Source(String revision, String fragment, String markdown, int start, int end) { this(revision,fragment,markdown,start,end,false); }
     }
 
     public Result start(String project, String scopeRef, String key, String retestFinding) {
@@ -257,7 +258,7 @@ final class WorkspaceChecks implements Checks {
                             }
                             if (end <= offset) throw fixtureUnavailable();
                             sources.add(new Source(revision, rows.getString(7), excerpt.substring(offset,end),
-                                    part.start() + offset, part.start() + end));
+                                    part.start() + offset, part.start() + end, true));
                             offset = end;
                             while (offset < excerpt.length() && excerpt.charAt(offset) == '\n') offset++;
                         }
@@ -722,20 +723,32 @@ final class WorkspaceChecks implements Checks {
     @Override public Object history(String project,String cursor) {
         return read(db -> {
             var items=new java.util.ArrayList<Map<String,Object>>();
-            try(var stmt=prepare(db,"SELECT sid,mode,topic,head_save_id,(SELECT did FROM draft d WHERE d.sid=s.sid AND d.state='ACTIVE'),(SELECT committed_at FROM savepoint_record p WHERE p.sid=s.sid AND p.save_id=s.head_save_id),(SELECT finished FROM savepoint_record p WHERE p.sid=s.sid AND p.save_id=s.head_save_id) FROM session s WHERE project_id=? ORDER BY coalesce((SELECT committed_at FROM savepoint_record p WHERE p.sid=s.sid AND p.save_id=s.head_save_id),0) DESC,sid LIMIT 51",project);var rs=stmt.executeQuery()) {
+            if (cursor!=null && !cursor.matches("[0-9]{1,9}")) throw reject(400,"INVALID_CURSOR","EDIT");
+            int offset=cursor==null ? 0 : Integer.parseInt(cursor);
+            String next=null;
+            try(var stmt=prepare(db,"""
+                    SELECT s.sid,s.mode,s.topic,s.head_save_id,d.did,p.committed_at,p.finished,
+                           (SELECT max(a.accepted_at) FROM answer a WHERE a.sid=s.sid) AS answered_at
+                    FROM session s
+                    LEFT JOIN draft d ON d.sid=s.sid AND d.state='ACTIVE'
+                    LEFT JOIN savepoint_record p ON p.sid=s.sid AND p.save_id=s.head_save_id
+                    WHERE s.project_id=? ORDER BY p.committed_at DESC,s.sid LIMIT 51 OFFSET ?
+                    """,project,offset);var rs=stmt.executeQuery()) {
                 while(rs.next()) {
+                    if (items.size()==50) { next=Integer.toString(offset+50); break; }
                     String save=rs.getString(4);
                     String status=rs.getString(5)!=null?"RECOVERABLE":save==null?"CHECK_RECEIPT":rs.getBoolean(7)?"FINISHED":"SAVED_INCOMPLETE";
                     var item=new LinkedHashMap<String,Object>();
                     item.put("sessionId",rs.getString(1));item.put("mode",rs.getString(2));item.put("topic",rs.getString(3));
-                    item.put("headSavepointId",save);item.put("activeDraftId",rs.getString(5));item.put("status",status);item.put("savedAtMs",rs.getObject(6));items.add(item);
+                    item.put("headSavepointId",save);item.put("activeDraftId",rs.getString(5));item.put("status",status);item.put("savedAtMs",rs.getObject(6));
+                    item.put("answeredAtMs",rs.getObject(8));items.add(item);
                 }
             }
-            var page=new LinkedHashMap<String,Object>();page.put("items",items);page.put("nextCursor",null);return page;
+            var page=new LinkedHashMap<String,Object>();page.put("items",items);page.put("nextCursor",next);return page;
         });
     }
 
-    @Override public Object savepoint(String project,String session,String savepoint){return read(db->{authorize(db,project,session);var row=query(db,"SELECT s.mode,p.finished,p.did,t.audience,t.state FROM savepoint_record p JOIN session s USING(sid) JOIN summary_task t ON t.sid=p.sid AND t.save_id=p.save_id WHERE p.sid=? AND p.save_id=?",r->new Object[]{r.getString(1),r.getBoolean(2),r.getString(3),r.getString(4),r.getString(5)},session,savepoint);if(row==null)throw reject(404,"RESOURCE_NOT_FOUND","STOP"); var qs=new java.util.ArrayList<Map<String,Object>>();
+    @Override public Object savepoint(String project,String session,String savepoint){var view=read(db->{authorize(db,project,session);var row=query(db,"SELECT s.mode,p.finished,p.did,coalesce(t.audience,'PROGRESS'),t.state FROM savepoint_record p JOIN session s USING(sid) LEFT JOIN summary_task t ON t.sid=p.sid AND t.save_id=p.save_id WHERE p.sid=? AND p.save_id=?",r->new Object[]{r.getString(1),r.getBoolean(2),r.getString(3),r.getString(4),r.getString(5)},session,savepoint);if(row==null)throw reject(404,"RESOURCE_NOT_FOUND","STOP"); var qs=new java.util.ArrayList<Map<String,Object>>();
         try (var stmt = prepare(db, """
                 WITH RECURSIVE layers(did) AS (
                     SELECT ? UNION ALL SELECT p.did FROM layers l JOIN draft d ON d.sid=? AND d.did=l.did
@@ -763,12 +776,16 @@ final class WorkspaceChecks implements Checks {
             }
         }
         var result=new LinkedHashMap<String,Object>();result.put("sessionId",session);result.put("savepointId",savepoint);result.put("mode",row[0]);result.put("finished",row[1]);result.put("audience",row[3]);result.put("questions",qs);
+        if (row[4]==null) result.put("progressOnly",true);
         String summaryRef=query(db,"SELECT file_ref FROM summary_task WHERE sid=? AND save_id=?",r->r.getString(1),session,savepoint);
         int version=summaryVersion(summaryRef);
         String markdown;
         try { markdown=readSummary(session,savepoint,summaryRef); }
         catch(IOException error) { markdown=null; }
-        result.put("summaryVersion",version);result.put("summaryMarkdown",markdown);return result;});}
+        result.put("summaryVersion",version);result.put("summaryMarkdown",markdown);return result;});
+        if (view.get("summaryMarkdown") != null) view.put("outputStatus",ProjectOutputs.sync(database,project,session,savepoint));
+        return view;
+    }
 
     @Override
     public synchronized Result updateSummary(String project, String session, String savepoint, long version,
@@ -789,7 +806,7 @@ final class WorkspaceChecks implements Checks {
             }, session, savepoint);
         });
         if (task == null) throw reject(404, "RESOURCE_NOT_FOUND", "STOP");
-        if (task.result.status() == 200) return task.result;
+        if (task.result.status() == 200) return summaryOutput(task.result,project,session,savepoint);
         boolean editing = "EDIT".equals(action);
         if (!editing && !"RETRY".equals(action)) throw reject(400, "INVALID_ARGUMENT", "STOP");
         String newReference = editing ? publishSummaryFile(session, savepoint, Math.toIntExact(version + 1), markdown) : null;
@@ -812,23 +829,30 @@ final class WorkspaceChecks implements Checks {
             return null;
         });
         if (!editing && "FAILED".equals(task.state)) SUMMARIES.execute(this::drainSummaries);
-        return task.result;
+        return editing ? summaryOutput(task.result,project,session,savepoint) : task.result;
+    }
+
+    private Result summaryOutput(Result result,String project,String session,String savepoint) {
+        var payload=JSON.valueToTree(result.data()).asObject();
+        payload.put("outputStatus",ProjectOutputs.sync(database,project,session,savepoint));
+        return new Result(result.status(),payload);
     }
 
     private record SummaryChange(Result result, String state, String draft) {}
-    private record SummaryJob(String session, String savepoint, String audience, String event) {}
+    private record SummaryJob(String session, String savepoint, String audience, String event, String project) {}
 
     private synchronized void drainSummaries() {
         var jobs = read(db -> {
             var pending = new java.util.ArrayList<SummaryJob>();
             try (var stmt = db.prepareStatement("""
-                    SELECT t.sid,t.save_id,t.audience,o.event_id FROM summary_task t
+                    SELECT t.sid,t.save_id,t.audience,o.event_id,s.project_id FROM summary_task t
+                    JOIN session s USING(sid)
                     JOIN outbox o ON o.sid=t.sid AND o.body_ref=t.save_id AND o.kind='SUMMARY'
                     WHERE t.state='PENDING' AND o.state='PENDING'
                     ORDER BY o.created_at,o.event_id
                     """); var rows = stmt.executeQuery()) {
                 while (rows.next()) pending.add(new SummaryJob(rows.getString(1), rows.getString(2),
-                        rows.getString(3), rows.getString(4)));
+                        rows.getString(3), rows.getString(4), rows.getString(5)));
             }
             return pending;
         });
@@ -861,6 +885,7 @@ final class WorkspaceChecks implements Checks {
                         published == null ? "FAILED" : "SUCCEEDED", published, job.session, job.savepoint);
                 return null;
             });
+            if (published!=null) ProjectOutputs.sync(database,job.project,job.session,job.savepoint);
         }
     }
 

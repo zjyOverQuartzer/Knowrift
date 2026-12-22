@@ -18,6 +18,7 @@ const icons = {
   refresh: 'M4 10a8 8 0 1 1 1 7M4 5v5h5',
   play: 'M6 4l13 8-13 8z',
   bulb: 'M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zM10 21h4'
+  ,moon: 'M20 15.5A8.5 8.5 0 0 1 8.5 4 8.5 8.5 0 1 0 20 15.5Z'
 }
 defineProps<{ name: keyof typeof icons }>()
 </script>

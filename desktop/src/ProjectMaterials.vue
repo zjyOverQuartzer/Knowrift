@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import MaterialDetail from "./MaterialDetail.vue"
+import { nextPageLine } from './markdown-reader'
+import MarkdownReader from './MarkdownReader.vue'
 import Glyph from "./Glyph.vue"
 import { onMounted, onUnmounted, ref, computed, watch, nextTick } from 'vue'
-import { startCheck } from './bridge/checks'
 import {
-  materialMessage, pickMaterial, projectMaterials, readImportTask, readOriginal, searchMaterials as searchMaterialsApi, selectScope,
-  type FileDetail, type Material, type GraphEdit, type MaterialSearch, type Original, type Project, type ProjectMaterials,
+  materialMessage, pickMaterial, projectMaterials, readImportTask, readOriginal, selectScope,
+  type FileDetail, type Material, type GraphEdit, type Original, type Project, type ProjectMaterials,
 } from './bridge/materials'
 
 const props = defineProps<{ project: Project }>()
-const emit = defineEmits<{ check: [session: string]; live: [scopeRef: string]; scope: [view: ProjectMaterials, changed: boolean]; material: [revision: string] }>()
+const emit = defineEmits<{ live: [scopeRef: string]; interview: [scopeRef: string]; scope: [view: ProjectMaterials, changed: boolean]; material: [revision: string] }>()
 const detailChoice = ref<{ id: string; tab: 'progress' | 'parsed' }>()
 const fileDetail = ref<InstanceType<typeof MaterialDetail>>()
 const stages = ref<Record<string,FileDetail['stage']>>({})
@@ -35,14 +36,18 @@ function updateDetailStatus(detail: FileDetail) {
     material.reason = detail.reason
   }
 }
-const mode = ref<'local' | 'online'>('local')
-let start: { scopeRef: string; key: string } | undefined
+const mode = ref<'daily' | 'interview'>('daily')
+function beginCheck() {
+  const scope = view.value?.scope
+  if (!scope?.ready.length || changed.value || busy.value) return
+  if (mode.value === 'interview') emit('interview', scope.scopeRef)
+  else emit('live', scope.scopeRef)
+}
 const view = ref<ProjectMaterials>()
 const draft = ref<string[]>([])
 const original = ref<Original>()
-const searchText = ref('')
-const searchResult = ref<MaterialSearch>()
-const pages = ref<(string | undefined)[]>([undefined])
+type ReaderPage = { cursor?: string; line?: number }
+const pages = ref<ReaderPage[]>([{}])
 const pageNumber = computed(() => pages.value.length)
 const busy = ref(false)
 const message = ref('')
@@ -63,7 +68,6 @@ async function load() {
   if (view.value?.scope.scopeVersion !== current.scope.scopeVersion) {
     draft.value = [...current.scope.ready]
     original.value = undefined
-    searchResult.value = undefined
     selection = undefined
   }
   view.value = current
@@ -77,7 +81,7 @@ async function act(work: () => Promise<void>) {
   try {
     await work()
   } catch (error) {
-    if (active) failure.value = error === 'SOURCE_FIXTURE_UNAVAILABLE' ? '当前资料没有可用的离线题。请单独导入随包的同名资料.md。' : materialMessage(error)
+    if (active) failure.value = materialMessage(error)
   } finally {
     if (active) busy.value = false
   }
@@ -136,44 +140,34 @@ function saveSelection() {
   })
 }
 
-function beginCheck() {
-  const scopeRef = view.value?.scope.scopeRef
-  if (!scopeRef || changed.value) return
-  if (mode.value === 'online') return emit('live', scopeRef)
-  if (start?.scopeRef !== scopeRef) start = { scopeRef, key: crypto.randomUUID() }
-  const key = start.key
-  return act(async () => {
-    const result = await startCheck(props.project.projectId, scopeRef, key)
-    if (active) {
-      start = undefined
-      emit('check', result.sessionId)
-    }
-  })
-}
-
-function openOriginal(revisionId: string, targetPages: (string | undefined)[] = [undefined], fragmentId?: string) {
+function openOriginal(revisionId: string, targetPages: ReaderPage[] = [{}], fragmentId?: string) {
   emit('material', revisionId)
   const version = view.value?.scope.scopeVersion
   if (version === undefined) return
   return act(async () => {
-    const result = await readOriginal(props.project.projectId, revisionId, version, targetPages.at(-1), fragmentId)
+    const result = await readOriginal(props.project.projectId, revisionId, version, targetPages.at(-1)?.cursor, fragmentId)
     if (!active || view.value?.scope.scopeVersion !== version) return
     original.value = result
     pages.value = targetPages
   })
 }
 
-function search() {
-  const current = view.value?.scope
-  if (!current || !searchText.value.trim()) return
-  return act(async () => {
-    searchResult.value = await searchMaterialsApi(props.project.projectId, current.scopeVersion, searchText.value.trim())
-  })
-}
 </script>
 
 <template>
   <div class="project-materials" aria-labelledby="project-heading">
+    <section class="practice-bar" aria-label="选择练习方式">
+      <h3><Glyph name="book" />练习方式</h3>
+      <div class="project-actions" role="radiogroup" aria-label="检验方式">
+        <label><input v-model="mode" type="radio" value="daily" />日常检验</label>
+        <label><input v-model="mode" type="radio" value="interview" />面试模拟</label>
+      </div>
+      <p class="notice">{{ changed || !view?.scope.ready.length ? '请先勾选资料并保存资料范围。' : mode === 'daily'
+        ? '按知识点逐题练习，提交后查看评价和资料依据。' : '根据资料进行 3 道主问题的面试，结束后统一复盘。' }}</p>
+      <button type="button" :disabled="busy || changed || !view?.scope.ready.length" @click="beginCheck">
+        <Glyph name="play" />{{ mode === 'daily' ? '开始日常检验' : '开始面试模拟' }}
+      </button>
+    </section>
     <div class="project-actions material-head">
       <h2 id="project-heading">学习资料</h2>
       <button type="button" :disabled="busy || !view" @click="importMarkdown"><Glyph name="upload" />选择学习资料（可多选）</button>
@@ -186,7 +180,6 @@ function search() {
       <div v-if="!view.materials.length" class="empty">
         <Glyph name="file" /><strong>添加第一份资料</strong>
         <p>支持 PDF、DOC、DOCX 和 Markdown。导入后勾选资料，保存检验范围。</p>
-        <p>体验离线答题，请只导入演示包里的「同名资料.md」。</p>
       </div>
       <ul v-else class="materials-list" aria-label="项目资料">
         <li v-for="material in view.materials" :key="material.revisionId">
@@ -214,15 +207,6 @@ function search() {
                       @close="closeDetail" @status="updateDetailStatus" />
       <button v-if="view.materials.length" type="button" :disabled="busy || !changed || !draft.length"
               @click="saveSelection">保存资料范围</button>
-      <section v-if="view.scope.ready.length" class="practice-bar">
-        <h3><Glyph name="book" />日常检验</h3>
-        <div class="project-actions" role="radiogroup" aria-label="检验方式">
-          <label><input v-model="mode" type="radio" value="local" /> 离线演示</label>
-          <label><input v-model="mode" type="radio" value="online" /> DeepSeek 练习</label>
-        </div>
-        <p class="notice">{{ mode === 'local' ? '使用随包的同名资料.md，离线完成两题。' : '按资料与标题顺序练习。确认发送后，正文及适用的图片 OCR 文字可用于出题。图片文件留在本地。' }}</p>
-        <button type="button" :disabled="busy || changed" @click="beginCheck"><Glyph name="play" />开始日常检验</button>
-      </section>
       <details v-if="nodes.length" class="study-graph">
         <summary>知识图谱与学习顺序 · {{ nodes.length }} 个资料主题</summary>
         <p class="notice">按已确认的先修关系排序，同等条件下优先学习重要度高的主题。点击「查看依据」定位原文。</p>
@@ -230,7 +214,7 @@ function search() {
         <fieldset :disabled="busy || changed">
           <legend>{{ changed ? '请先保存资料范围' : '编辑主题与重要度（0 至 5）' }}</legend>
           <form v-for="(node,i) in nodes" :key="node.id" class="project-actions" @submit.prevent="reviseGraph({action:'NODE',src:node.id,dst:node.id,importance:node.importance,reason:node.label})">
-            <button type="button" class="secondary" @click="openOriginal(node.id,[undefined],node.fragment)">{{ i+1 }} · 查看依据</button>
+            <button type="button" class="secondary" @click="openOriginal(node.id,[{}],node.fragment)">{{ i+1 }} · 查看依据</button>
             <input v-model="node.label" aria-label="资料主题" required maxlength="160" />
             <input v-model.number="node.importance" aria-label="重要度" type="number" min="0" max="5" required />
             <button>保存主题</button>
@@ -249,25 +233,6 @@ function search() {
           </form>
         </fieldset>
       </details>
-      <section v-if="view.scope.ready.length" class="material-search" aria-label="资料关键词检索">
-        <h3>资料检索</h3>
-        <form class="project-actions" @submit.prevent="search">
-          <label><span>检索词</span><input v-model="searchText" maxlength="500" required placeholder="输入要查找的概念或原句" /></label>
-          <button type="submit" :disabled="busy || !searchText.trim()">搜索</button>
-        </form>
-        <p v-if="searchResult" class="notice">{{ searchResult.mode === 'KEYWORD_ONLY' ? '仅关键词检索' : '混合检索 · BM25 + BGE-M3' }} · 结果绑定范围版本 {{ searchResult.scopeVersion }}</p>
-        <p v-for="gap in searchResult?.gaps" :key="gap" class="notice">{{ gap }}</p>
-        <ul v-if="searchResult?.results.length" aria-label="检索结果">
-          <li v-for="item in searchResult.results" :key="item.revisionId + item.fragmentId">
-            <strong>{{ item.displayName }} · {{ item.imageOrigin
-              ? '原文第 ' + item.imageOrigin.line + ' 行 · 图片 ' + item.imageOrigin.index + ' OCR'
-              : '第 ' + item.lineStart + '–' + item.lineEnd + ' 行' }}</strong>
-            <pre>{{ item.snippet }}</pre>
-            <button type="button" class="secondary" :disabled="busy" @click="openOriginal(item.revisionId,[undefined],item.fragmentId)">回看原文位置</button>
-          </li>
-        </ul>
-        <p v-else-if="searchResult" class="notice">当前范围没有匹配片段。</p>
-      </section>
     </template>
     <article v-if="original" class="material-original" aria-labelledby="original-heading">
       <h3 id="original-heading">原文 · {{ original.displayName }}</h3>
@@ -276,12 +241,14 @@ function search() {
                 @click="openOriginal(original.revisionId, pages.slice(0, -1))">上一页</button>
         <small>第 {{ pageNumber }} 页</small>
         <button type="button" class="secondary" :disabled="busy || !original.nextPage"
-                @click="openOriginal(original.revisionId, [...pages, original.nextPage ?? undefined])">下一页</button>
+                @click="openOriginal(original.revisionId, [...pages, { cursor: original.nextPage ?? undefined, line: nextPageLine(original, pages.at(-1)?.line) }])">下一页</button>
       </nav>
-      <div v-for="fragment in original.fragments" :key="fragment.fragmentId">
+      <div v-for="(fragment, index) in original.fragments" :key="fragment.fragmentId">
         <h4>{{ fragment.imageOrigin ? '图片 OCR · 原文第 ' + fragment.imageOrigin.line + ' 行 · 图片 ' + fragment.imageOrigin.index
           : (fragment.headingPath.join(' / ') || '正文') + ' · 第 ' + fragment.lineStart + '–' + fragment.lineEnd + ' 行' }}</h4>
-        <pre tabindex="0">{{ fragment.body }}</pre>
+        <MarkdownReader v-if="/\.(md|markdown)$/i.test(original.displayName)" :text="fragment.body" :image-origin="fragment.imageOrigin"
+                        :project="project.projectId" :revision="original.revisionId" :first-line="index === 0 ? pages.at(-1)?.line ?? fragment.lineStart : fragment.lineStart" />
+        <pre v-else tabindex="0">{{ fragment.body }}</pre>
       </div>
     </article>
   </div>

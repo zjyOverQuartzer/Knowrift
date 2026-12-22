@@ -53,28 +53,55 @@ final class LivePractice {
     Map<String,Object> run(JsonNode frame) throws SQLException {
         try {
             return execute(frame);
-        } catch (IOException | UncheckedIOException error) {
-            var cause = error instanceof UncheckedIOException e ? e.getCause() : error;
-            var reason = cause.getMessage();
-            if (reason == null) return Map.of("code", "PRACTICE_FAILED");
-            return Map.of("code", switch (reason) {
+        } catch (IOException | SQLException | RuntimeException failure) {
+            Map<String,Object> stage=Map.of("stage",field(frame,"action"));
+            Throwable error=failure;
+            if (failure instanceof PracticeDiagnostic.StageFailure staged) {
+                stage=staged.stage;
+                error=staged.getCause();
+            }
+            if (error instanceof UncheckedIOException io) error=io.getCause();
+            if (error instanceof PracticeDiagnostic diagnostic)
+                return PracticeDiagnostic.response("PRACTICE_FAILED",diagnostic.reason,stage,diagnostic.details);
+            if (error instanceof app.knowrift.session.api.Checks.Rejected rejected)
+                return PracticeDiagnostic.response("PRACTICE_FAILED",rejected.code(),stage,Map.of());
+            String reason=error.getMessage()==null ? "" : error.getMessage();
+            String code=error instanceof IOException ? switch (reason) {
                 case "BUDGET_EXHAUSTED" -> "BUDGET_EXHAUSTED";
+                case "INVALID_BUDGET_LIMIT" -> "INVALID_BUDGET_LIMIT";
                 case "HTTP_401", "HTTP_403" -> "MODEL_AUTH_REJECTED";
                 case "HTTP_402" -> "MODEL_BALANCE_INSUFFICIENT";
                 case "HTTP_400", "HTTP_404", "HTTP_422" -> "MODEL_REQUEST_REJECTED";
                 case "HTTP_429" -> "MODEL_RATE_LIMITED";
                 case "TIMEOUT" -> "MODEL_TIMEOUT";
                 case "CONNECT_FAILED", "TLS_FAILED" -> "MODEL_CONNECTION_FAILED";
-                case "INVALID_OR_MISSING_RESPONSE" -> "MODEL_RESPONSE_INVALID";
+                case "INVALID_OR_MISSING_RESPONSE", "MODEL_CHOICES_INVALID", "MODEL_OUTPUT_TRUNCATED",
+                     "MODEL_FINISH_INVALID", "MODEL_CONTENT_EMPTY", "MODEL_USAGE_INVALID", "MODEL_JSON_INVALID",
+                     "MODEL_JSON_NOT_OBJECT", "MODEL_ENVELOPE_INVALID" -> "MODEL_RESPONSE_INVALID";
                 default -> "PRACTICE_FAILED";
-            });
-        } catch (RuntimeException error) {
-            return Map.of("code", "PRACTICE_FAILED");
+            } : "PRACTICE_FAILED";
+            String detail= switch (reason) {
+                case "LEDGER_INVALID", "BUDGET_SETTINGS_INVALID", "ALREADY_RESERVED", "INVALID_RESERVATION",
+                     "SUMMARY_WRITE_FAILED", "CANONICAL_STALE", "INVALID_PRACTICE_POINTS",
+                     "POINT_OUT_OF_SOURCE", "PRACTICE_POINT_INDEX", "MODEL_CHOICES_INVALID", "MODEL_OUTPUT_TRUNCATED",
+                     "MODEL_FINISH_INVALID", "MODEL_CONTENT_EMPTY", "MODEL_USAGE_INVALID", "MODEL_JSON_INVALID",
+                     "MODEL_JSON_NOT_OBJECT", "MODEL_ENVELOPE_INVALID", "MODEL_REQUEST_BUILD_FAILED" -> reason;
+                default -> !code.equals("PRACTICE_FAILED") ? code :
+                        error instanceof SQLException ? "LOCAL_DATABASE_ERROR" :
+                        error instanceof IOException ? "LOCAL_IO_ERROR" :
+                        error instanceof IllegalArgumentException ? "VALIDATION_FAILED" : "UNEXPECTED_ERROR";
+            };
+            var details=new LinkedHashMap<String,Object>(PracticeDiagnostic.location(error));
+            if (reason.matches("HTTP_[0-9]{3}")) details.put("httpStatus",Integer.parseInt(reason.substring(5)));
+            if (error instanceof SQLException sql) details.put("databaseCode",sql.getErrorCode());
+            return PracticeDiagnostic.response(code,detail,stage,details);
         }
     }
 
     static boolean local(String action) {
         return switch (action) {
+            case "interview-list", "interview-read", "interview-save", "interview-end" -> true;
+            case "budget-read", "budget-save" -> true;
             case "history", "review", "preview", "draft", "edit", "rollback-review", "save-review", "decline", "insights" -> true;
             default -> false;
         };
@@ -95,7 +122,7 @@ final class LivePractice {
             var pointsReceipt=stored(c,project,segmentKey(scope,segment),"points");
             if(pointsReceipt==null) { result.add(new Planned(sources.get(segment),null,segment,0,true)); continue; }
             var points=pointsReceipt.path("points");
-            if(!points.isArray()||points.isEmpty()) throw new IllegalStateException("INVALID_PRACTICE_POINTS");
+            if(!points.isArray()) throw new IllegalStateException("INVALID_PRACTICE_POINTS");
             for(int i=0;i<points.size();i++) {
                 int index=result.size();
                 var question=stored(c,project,itemKey(scope,index),"question");
@@ -107,6 +134,264 @@ final class LivePractice {
             if(entry.question()!=null) ((tools.jackson.databind.node.ObjectNode)entry.question()).put("total",result.size());
         }
         return result;
+    }
+
+    private boolean semanticRound(Connection c,String project,String scope,WorkspaceChecks.Source source) throws SQLException {
+        if (!source.semantic()) return false;
+        var first = stored(c,project,scope,"question");
+        if (first != null) return first.path("semantic").asBoolean(false);
+        var batch = stored(c,project,segmentKey(scope,0),"points");
+        return batch == null || batch.path("semantic").asBoolean(false);
+    }
+
+    private static final int CONTEXT_CHARS = 1200;
+    private static final java.util.regex.Pattern HEADING = java.util.regex.Pattern.compile("(?m)^#{1,6}\\s+");
+
+    private static java.util.List<SectionContext.Section> contextParts(java.util.List<WorkspaceChecks.Source> document) {
+        var chapter = new ContextParts();
+        for (var segment : document) {
+            String text = segment.markdown();
+            var headings = HEADING.matcher(text);
+            int start = 0;
+            while (headings.find()) {
+                chapter.append(text.substring(start,headings.start()),segment.start()+start);
+                start = headings.start();
+                chapter.finish(false);
+                chapter.heading=text.substring(headings.end(),text.indexOf('\n',headings.end())<0
+                        ? text.length() : text.indexOf('\n',headings.end())).strip();
+            }
+            chapter.append(text.substring(start),segment.start()+start);
+            if (!chapter.text.isEmpty()) chapter.text.append('\n');
+        }
+        chapter.finish(true);
+        var parts=chapter.parts;
+        String joined=String.join("\n",parts.stream().map(SectionContext.Section::text).toList());
+        return joined.length()<=CONTEXT_CHARS
+                ? java.util.List.of(new SectionContext.Section(joined,parts.isEmpty() ? "" : parts.get(0).heading(),
+                    document.get(0).start(),document.get(document.size()-1).end())) : parts;
+    }
+
+    // Keep section boundaries and receipt indices identical to earlier packages.
+    private static final class ContextParts {
+        final java.util.List<SectionContext.Section> parts=new java.util.ArrayList<>();
+        final StringBuilder text=new StringBuilder();
+        String heading="";
+        int start,end;
+
+        void append(String value,int offset) {
+            if (!text.isEmpty() && text.length()+value.length()>CONTEXT_CHARS) finish(true);
+            if (value.isEmpty()) return;
+            if (text.isEmpty()) start=offset;
+            end=offset+value.length();
+            text.append(value);
+        }
+
+        void finish(boolean trim) {
+            if (text.isEmpty()) return;
+            String value=text.toString();
+            parts.add(new SectionContext.Section(trim ? value.stripTrailing() : value,heading,start,end));
+            text.setLength(0);
+        }
+    }
+
+    private JsonNode semanticCall(JsonNode frame,String suffix,tools.jackson.databind.node.ObjectNode request) throws IOException {
+        String prompt = request.toString();
+        checkPromptSize(prompt);
+        IntegrationBudget.reserve(ledger,"desktop-"+field(frame,"requestId")+"-"+suffix,IntegrationBudget.FLASH_HOLD);
+        return SemanticPractice.parse(sender.send(field(frame,"credential"),prompt).text());
+    }
+
+    private static void checkPromptSize(String prompt) {
+        int bytes=prompt.getBytes(StandardCharsets.UTF_8).length;
+        if (bytes>8192) throw new PracticeDiagnostic("PROMPT_TOO_LARGE",Map.of("actual",bytes,"limit",8192));
+    }
+
+    private record Preparation(int contextsDone,int contextsTotal,int passagesDone,int passagesTotal,int points,int requestsRemaining) {
+        boolean complete() { return contextsDone==contextsTotal && passagesDone==passagesTotal; }
+        Map<String,Object> view() {
+            return Map.of("contextsDone",contextsDone,"contextsTotal",contextsTotal,"passagesDone",passagesDone,
+                    "passagesTotal",passagesTotal,"points",points,"requestsRemaining",requestsRemaining,"complete",complete());
+        }
+    }
+
+    private static Map<String,java.util.List<SectionContext.Section>> documentParts(java.util.List<WorkspaceChecks.Source> items) {
+        var documents = new LinkedHashMap<String,java.util.List<WorkspaceChecks.Source>>();
+        for (var item : items) documents.computeIfAbsent(item.revision(), ignored -> new java.util.ArrayList<>()).add(item);
+        var parts = new LinkedHashMap<String,java.util.List<SectionContext.Section>>();
+        documents.forEach((revision, document) -> parts.put(revision, contextParts(document)));
+        return parts;
+    }
+
+    private static String contextKey(String scope,String revision,int part) {
+        return scope+":document:"+revision+":"+part;
+    }
+
+    private static Preparation preparation(Connection c,String project,String scope,java.util.List<WorkspaceChecks.Source> items)
+            throws SQLException {
+        int contextsDone=0, contextsTotal=0, passagesDone=0, points=0;
+        for (var document : documentParts(items).entrySet()) {
+            contextsTotal+=document.getValue().size();
+            for (int i=0;i<document.getValue().size();i++) {
+                if (stored(c,project,contextKey(scope,document.getKey(),i),"documentContext")!=null) contextsDone++;
+            }
+        }
+        int requestsRemaining=contextsTotal-contextsDone;
+        for (int i=0;i<items.size();i++) {
+            var receipt=stored(c,project,segmentKey(scope,i),"points");
+            if (receipt==null) {
+                if (!SemanticPractice.metadata(items.get(i).markdown())) requestsRemaining++;
+                continue;
+            }
+            passagesDone++;
+            points+=receipt.path("points").size();
+        }
+        return new Preparation(contextsDone,contextsTotal,passagesDone,items.size(),points,requestsRemaining);
+    }
+
+    private Map<String,Object> prepareSemantic(JsonNode frame,String project,String scope)
+            throws SQLException,IOException {
+        java.util.List<WorkspaceChecks.Source> items;
+        try (var c=db.connect()) {
+            items=sources.read(c,project,scope);
+        }
+        var contexts=new LinkedHashMap<String,java.util.List<SectionContext.Memory>>();
+        for (var document : documentParts(items).entrySet()) {
+            var parts=document.getValue();
+            var summaries=new java.util.ArrayList<SectionContext.Memory>();
+            for (int part=0;part<parts.size();part++) {
+                String key=contextKey(scope,document.getKey(),part);
+                var receipt=storedReceipt(project,key,"documentContext");
+                if (receipt==null) {
+                    var section=parts.get(part);
+                    String text=section.text();
+                    String opening=part==0 ? "" : shorten(parts.get(0).text(),240);
+                    int batch=part;
+                    String suffix="context-"+part;
+                    String summary=PracticeDiagnostic.at("document-context",batch+1,()->SemanticPractice.required(
+                            semanticCall(frame,suffix,SemanticPractice.context(text,parts.size()==1,opening)),"summary",32_000));
+                    var memory=Map.of("summary",summary,"heading",section.heading(),"start",section.start(),"end",section.end());
+                    PracticeDiagnostic.at("document-context-save",batch+1,()->db.write((c,now)->{
+                        WorkspaceChecks.saveReceipt(c,"practice.documentContext",project,key,
+                                ImportFiles.sha(text.getBytes(StandardCharsets.UTF_8)),memory);return null;
+                    }));
+                    return PracticeDiagnostic.at("progress-refresh",0,()->refreshSemantic(frame));
+                }
+                summaries.add(new SectionContext.Memory(parts.get(part),field(receipt,"summary")));
+            }
+            contexts.put(document.getKey(),summaries);
+        }
+        for (int segment=0;segment<items.size();segment++) {
+            String stableKey=segmentKey(scope,segment);
+            if (storedReceipt(project,stableKey,"points")!=null) continue;
+            var source=items.get(segment);
+            int batch=segment;
+            String sourceHash=ImportFiles.sha(source.markdown().getBytes(StandardCharsets.UTF_8));
+            var checked=PracticeDiagnostic.at("point-extract",batch+1,()->{
+                if (SemanticPractice.metadata(source.markdown())) return JSON.createObjectNode();
+                var checkpoint=storedReceipt(project,stableKey,"pointRepair");
+                if (checkpoint!=null && sourceHash.equals(field(checkpoint,"sourceHash"))) {
+                    var request=SemanticPractice.repairRequest(source.markdown(),checkpoint.path("pending"));
+                    var response=semanticCall(frame,"repair-"+batch,request);
+                    return SemanticPractice.repairPoints(response,source,checkpoint,request.path("targets"));
+                }
+                var context=SectionContext.select(contexts.get(source.revision()),source.start(),source.end(),source.markdown());
+                var response=semanticCall(frame,"extract-"+batch,SemanticPractice.extract(source.markdown(),context));
+                return SemanticPractice.checkPoints(response,source);
+            });
+            var values=JSON.createArrayNode();
+            SemanticPractice.sortedPoints(checked.path("points")).forEach(values::add);
+            var pending=checked.path("pending");
+            if (!pending.isEmpty()) {
+                checked.set("points",values);
+                checked.put("sourceHash",sourceHash);
+                PracticeDiagnostic.at("point-save",batch+1,()->db.write((c,now)->{
+                    update(c,"""
+                            INSERT INTO material_command_receipt VALUES ('practice.pointRepair',?,?,?,?)
+                            ON CONFLICT(operation,project_key,operation_key) DO UPDATE
+                            SET request_hash=excluded.request_hash,response_json=excluded.response_json
+                            """,project,stableKey,sourceHash,checked.toString());
+                    return null;
+                }));
+                PracticeDiagnostic.at("point-extract",batch+1,()->{
+                    throw SemanticPractice.pendingFailure(pending.get(0),values.size(),pending.size());
+                });
+            }
+            var saved=JSON.createObjectNode().put("semantic",true).set("points",values);
+            PracticeDiagnostic.at("point-save",segment+1,()->db.write((c,now)->{WorkspaceChecks.saveReceipt(c,"practice.points",project,stableKey,
+                    sourceHash,JSON.convertValue(saved,Map.class));
+                update(c,"DELETE FROM material_command_receipt WHERE operation='practice.pointRepair' AND project_key=? AND operation_key=?",project,stableKey);
+                updatePracticeTotals(c,project,scope,source);return null;}));
+            return PracticeDiagnostic.at("progress-refresh",0,()->refreshSemantic(frame));
+        }
+        return refreshSemantic(frame);
+    }
+
+    private Map<String,Object> semanticQuestion(JsonNode frame,String project,String scope,int index,Planned entry)
+            throws SQLException,IOException {
+        var source=entry.source();
+        var document=new java.util.ArrayList<WorkspaceChecks.Source>();
+        try (var c=db.connect()) {
+            for (var member : sources.read(c,project,scope)) if (source.revision().equals(member.revision())) document.add(member);
+        }
+        var parts=contextParts(document);
+        var summaries=new java.util.ArrayList<SectionContext.Memory>();
+        for (int i=0;i<parts.size();i++)
+            summaries.add(new SectionContext.Memory(parts.get(i),
+                    field(storedReceipt(project,contextKey(scope,source.revision(),i),"documentContext"),"summary")));
+        String stableKey=segmentKey(scope,entry.segment());
+        var pointReceipt=storedReceipt(project,stableKey,"points");
+        var point=pointReceipt.path("points").get(entry.pointIndex());
+        if (point==null) throw new IllegalArgumentException("Missing point");
+        String context=SectionContext.select(summaries,point.path("start").asInt(source.start()),
+                point.path("end").asInt(source.end()),field(point,"title")+"\n"+field(point,"quote"));
+        String prompt;
+        try {
+            prompt=SemanticPractice.question(point,context,request->{
+                try { return semanticCall(frame,"question-"+entry.segment()+"-"+entry.pointIndex(),request); }
+                catch (IOException e) { throw new UncheckedIOException(e); }
+            });
+        } catch (SemanticPractice.RejectedQuestion invalidQuestion) {
+            ((tools.jackson.databind.node.ArrayNode)pointReceipt.path("points")).remove(entry.pointIndex());
+            db.write((c,now)->{
+                update(c,"UPDATE material_command_receipt SET response_json=? WHERE operation='practice.points' AND project_key=? AND operation_key=?",
+                        pointReceipt.toString(),project,stableKey);
+                updatePracticeTotals(c,project,scope,source);
+                return null;
+            });
+            var refreshed=new LinkedHashMap<>(refreshSemantic(frame));
+            refreshed.put("filteredQuestion",true);
+            return refreshed;
+        }
+        var record=new LinkedHashMap<String,Object>();
+        record.put("title",field(point,"title"));
+        record.put("prompt",prompt);
+        record.put("source",source.markdown());
+        record.put("semantic",true);
+        record.put("answerBasis",!"QUESTION_ONLY".equals(field(point,"kind")));
+        record.put("evidence",Map.of("start",point.path("start").asInt(),"end",point.path("end").asInt(),"quote",field(point,"quote")));
+        db.write((c,now)->{
+            int total=plan(c,project,scope,sources.read(c,project,scope)).size();
+            record.put("total",total);
+            String key=itemKey(scope,index);
+            var canonical=canonicalQuestion(c,project,scope,key,index,source,record);
+            if (canonical!=null) record.put("canonical",canonical);
+            WorkspaceChecks.saveReceipt(c,"practice.question",project,key,
+                    ImportFiles.sha(source.markdown().getBytes(StandardCharsets.UTF_8)),record);
+            return null;
+        });
+        return refreshSemantic(frame);
+    }
+
+    private static String shorten(String text,int limit) {
+        if (text.length()<=limit) return text;
+        if (Character.isHighSurrogate(text.charAt(limit-1))) limit--;
+        return text.substring(0,limit);
+    }
+
+    private Map<String,Object> refreshSemantic(JsonNode frame) throws SQLException,IOException {
+        var refresh=(tools.jackson.databind.node.ObjectNode)frame.deepCopy();
+        refresh.put("action","preview").put("index",-1);
+        return execute(refresh);
     }
 
     private JsonNode prepareBatch(JsonNode frame,String project,String scope,int segment,int pointIndex,int index,int total,WorkspaceChecks.Source source)
@@ -123,7 +408,7 @@ final class LivePractice {
             String id="desktop-"+field(frame,"requestId")+"-"+segment+"-"+pointIndex+"-"+task;
             try {
                 String prompt=request.toString();
-                if(prompt.getBytes(StandardCharsets.UTF_8).length>8192)throw new IllegalArgumentException("Prompt too large");
+                checkPromptSize(prompt);
                 IntegrationBudget.reserve(ledger,id,IntegrationBudget.FLASH_HOLD);
                 var reply=sender.send(field(frame,"credential"),prompt);
                 usage.add(Map.of("id",id,"input",reply.inputTokens(),"output",reply.outputTokens()));
@@ -222,6 +507,8 @@ final class LivePractice {
                         String canonicalTitle=String.valueOf(aggregate.get("title"));
                         if (canonicalTitle.isEmpty() && first != null) canonicalTitle=field(first,"title");
                         entry.put("scopeRef",scope);
+                        entry.put("sessionId",sid);
+                        entry.put("startedAtMs",session.path("startedAtMs").asLong(0));
                         entry.put("version",rows.getInt(2));
                         entry.put("current",rows.getBoolean(3));
                         entry.put("total",planned);
@@ -343,10 +630,22 @@ final class LivePractice {
         return Map.of("points",local.points(),"findings",local.findings());
     }
 
+    private static Map<String,Object> budgetFields(IntegrationBudget.Status budget) {
+        return Map.of("budgetLimit",budget.limit(),"budgetReserved",budget.reserved(),"remaining",budget.remaining());
+    }
+
     private Map<String,Object> execute(JsonNode frame) throws SQLException, IOException {
         String project = field(frame,"projectId"), scope = field(frame,"scopeRef");
         String action = field(frame,"action"), answer = field(frame,"answer");
         int requested = frame.path("index").asInt(0);
+        if ("budget-read".equals(action)) return budgetFields(IntegrationBudget.status(ledger));
+        if ("budget-save".equals(action)) {
+            if (!answer.matches("0|[1-9][0-9]{0,15}")) return Map.of("code","INVALID_BUDGET_LIMIT");
+            return budgetFields(IntegrationBudget.setLimit(ledger, Long.parseLong(answer)));
+        }
+        if (action.startsWith("interview-"))
+            return new InterviewPractice(db, sources, request -> semanticCall(frame,"interview",request))
+                    .run(frame, project, scope, action, requested, answer);
         if ("history".equals(action)) return history(project,requested);
         if (scope.isBlank() || scope.contains(":") || requested < -1)
             throw new IllegalArgumentException();
@@ -360,6 +659,8 @@ final class LivePractice {
         final WorkspaceChecks.Source source;
         final String key;
         final int index, total;
+        final Preparation preparation;
+        final boolean semantic;
         JsonNode question, result;
         var outcomes = JSON.createArrayNode();
         int pending = -1, pendingRetest = -1;
@@ -404,6 +705,14 @@ final class LivePractice {
             var items = sources.read(c,project,scope);
             var planned=plan(c,project,scope,items);
             total = planned.size();
+            if (total == 0) {
+                var empty=new LinkedHashMap<String,Object>(Map.of("index",0,"total",0,"noQuestions",true,"complete",true,
+                        "pending",-1,"pendingRetest",-1));
+                empty.putAll(budgetFields(IntegrationBudget.status(ledger)));
+                if (!items.isEmpty() && semanticRound(c,project,scope,items.get(0)))
+                    empty.put("preparation",preparation(c,project,scope,items).view());
+                return empty;
+            }
             int done = 0;
             var session = stored(c,project,scope,"session");
             if (session != null) {
@@ -437,8 +746,10 @@ final class LivePractice {
             key = itemKey(scope,index);
             var selected=planned.get(index);
             source = selected.source();
+            semantic=semanticRound(c,project,scope,source);
             hash = ImportFiles.sha(source.markdown().getBytes(StandardCharsets.UTF_8));
             question = WorkspaceChecks.receipt(c,"practice.question",project,key,hash);
+            preparation=semantic && question==null ? preparation(c,project,scope,items) : null;
             result = WorkspaceChecks.receipt(c,"practice.result",project,key,hash);
             var canonical = stored(c,project,scope,"session");
             if (canonical != null) view.put("sessionId",field(canonical,"sessionId"));
@@ -457,13 +768,27 @@ final class LivePractice {
         view.put("question",question);
         view.put("result",result);
         java.nio.file.Files.createDirectories(ledger.getParent());
-        long remaining = IntegrationBudget.remaining(ledger);
-        view.put("remaining",remaining);
+        var budget = IntegrationBudget.status(ledger);
+        long remaining = budget.remaining();
+        view.putAll(budgetFields(budget));
         try (var c = db.connect()) { canonicalView(c,project,scope,index,total,view); }
         // Batch extraction and question generation each reserve separately. If only the
         // extraction fits, its receipt stays available for the next launch.
-        view.put("questionHold", (batchCandidate(source) ? 1 : 2) * IntegrationBudget.FLASH_HOLD);
+        view.put("semantic",semantic);
+        if (preparation!=null) view.put("preparation",preparation.view());
+        view.put("questionHold", (semantic || batchCandidate(source) ? 1 : 2) * IntegrationBudget.FLASH_HOLD);
         if ("preview".equals(action)) return view;
+        if ("prepare-step".equals(action) && (!semantic || preparation==null || preparation.complete()))
+            return view;
+        if (("question".equals(action) || "prepare-step".equals(action)) && question==null && semantic) {
+            if (!hash.equals(field(frame,"digest")) || !frame.path("confirmed").asBoolean(false)
+                    || !field(frame,"requestId").matches("[a-f0-9]{32}") || field(frame,"credential").isBlank()
+                    || !answer.isEmpty()) return Map.of("code","INVALID_SETTINGS_REQUEST");
+            if (!preparation.complete()) return prepareSemantic(frame,project,scope);
+            Planned entry;
+            try (var c=db.connect()) { entry=plan(c,project,scope,sources.read(c,project,scope)).get(index); }
+            return semanticQuestion(frame,project,scope,index,entry);
+        }
         if ("question".equals(action) && question==null && batchCandidate(source)) {
             Planned planned;
             try(var c=db.connect()) { planned=plan(c,project,scope,sources.read(c,project,scope)).get(index); }
@@ -526,6 +851,7 @@ final class LivePractice {
                 return null;
             });
             view.put("summary",note);
+            view.put("outputStatus",syncSummaryOutput(project,scope));
             try (var read = db.connect()) { canonicalView(read,project,scope,index,total,view); }
             return view;
         }
@@ -577,6 +903,7 @@ final class LivePractice {
         boolean reassess = "reassess".equals(action);
         boolean retestQuestion = "retest-question".equals(action), retestAnswer = "retest-answer".equals(action);
         boolean grading = retry || "evaluate".equals(action) || reassess || retestAnswer;
+        boolean questionOnly = question != null && !question.path("answerBasis").asBoolean(true);
         String submitted = reassess && result != null ? field(result,"answer") : answer;
         boolean summary = "summary".equals(action);
         if (!hash.equals(field(frame,"digest")) || !frame.path("confirmed").asBoolean(false)
@@ -585,6 +912,8 @@ final class LivePractice {
                     || (reassess && (answer.isBlank() || answer.length() > 300 || result == null)) : !answer.isEmpty()))
             return Map.of("code","INVALID_SETTINGS_REQUEST");
         if (view.get(kind) != null || reassess && view.get("reassessment") != null) return view;
+        if (questionOnly && (retry || reassess || retestQuestion || retestAnswer || "follow".equals(action)))
+            return Map.of("code","ANSWER_BASIS_UNAVAILABLE");
         if ((view.get("summary") != null && !reassess && !retestQuestion && !retestAnswer) || (retry && !correcting)
                 || (retestQuestion && (result == null || pending >= 0 || pendingRetest >= 0))
                 || (retestAnswer && view.get("retestQuestion") == null)
@@ -592,7 +921,7 @@ final class LivePractice {
                 || ("follow".equals(action) && (pending >= 0 || result == null || "SUPPORTED".equals(field(result,"status")) || view.get("decline") != null)))
             throw new IllegalArgumentException();
         int holdCount=ask ? 2 : 1;
-        if (remaining < holdCount * IntegrationBudget.FLASH_HOLD) return Map.of("code","BUDGET_EXHAUSTED");
+        if (!(questionOnly && grading) && remaining < holdCount * IntegrationBudget.FLASH_HOLD) return Map.of("code","BUDGET_EXHAUSTED");
         var usage = new java.util.ArrayList<Map<String,Object>>();
         var port = SpringAiModelAdapter.forCompletion(raw -> {
             var request = JSON.readTree(raw).asObject();
@@ -612,7 +941,7 @@ final class LivePractice {
             String id = "desktop-" + field(frame,"requestId") + "-" + task;
             try {
                 var prompt = request.toString();
-                if (prompt.getBytes(StandardCharsets.UTF_8).length > 8192) throw new IllegalArgumentException();
+                checkPromptSize(prompt);
                 IntegrationBudget.reserve(ledger,id,IntegrationBudget.FLASH_HOLD);
                 var reply = sender.send(field(frame,"credential"),prompt);
                 usage.add(Map.of("id",id,"input",reply.inputTokens(),"output",reply.outputTokens()));
@@ -635,6 +964,10 @@ final class LivePractice {
         } else if (!grading) {
             var check = new ShortMarkdownCheck(port,source.markdown(),field(question,"title"),field(question,"prompt"));
             record.put("prompt",retestQuestion ? check.retest() : check.followUp(field(result,"answer"),field(result,"status")));
+        } else if (questionOnly) {
+            record.put("answer",submitted);
+            record.put("status","UNCERTAIN");
+            record.put("detail","资料只记录了原题，未提供答案依据。已保存你的作答，不计为答错。");
         } else {
             var evaluatedQuestion = retry ? follow : retestAnswer ? (JsonNode)view.get("retestQuestion") : question;
             var check = new ShortMarkdownCheck(port,source.markdown(),field(question,"title"),field(evaluatedQuestion,"prompt"));
@@ -665,6 +998,7 @@ final class LivePractice {
             if ("evaluate".equals(action) || retry) removeDraft(c,project,key);
             return null;
         });
+        if (summary) view.put("outputStatus",syncSummaryOutput(project,scope));
         if (grading) view.remove("draft");
         if ("follow".equals(action)) view.put("pending",index);
         if (retry) view.put("pending",-1);
@@ -674,7 +1008,7 @@ final class LivePractice {
         view.put(kind,record);
         if (ask && record.get("canonical") instanceof Map<?,?> canonical)
             view.put("sessionId",canonical.get("sessionId"));
-        view.put("remaining",IntegrationBudget.remaining(ledger));
+        view.putAll(budgetFields(IntegrationBudget.status(ledger)));
         try (var c = db.connect()) { canonicalView(c,project,scope,index,total,view); }
         return view;
     }
@@ -988,7 +1322,7 @@ final class LivePractice {
                 sql.setString(1,sid); sql.setString(2,did); sql.setString(3,position.toString()); sql.executeUpdate();
             }
             WorkspaceChecks.saveReceipt(c,"practice.session",project,scope,
-                    ImportFiles.sha(scope.getBytes(StandardCharsets.UTF_8)),Map.of("sessionId",sid,"draftId",did));
+                    ImportFiles.sha(scope.getBytes(StandardCharsets.UTF_8)),Map.of("sessionId",sid,"draftId",did,"startedAtMs",System.currentTimeMillis()));
         } else {
             sid = field(saved,"sessionId");
             did = ensureCanonicalDraft(c,project,scope);
@@ -1038,7 +1372,7 @@ final class LivePractice {
             sql.executeUpdate();
         }
         try(var sql=c.prepareStatement("UPDATE material_command_receipt SET response_json=? WHERE operation='practice.session' AND project_key=? AND operation_key=?")) {
-            sql.setString(1,JSON.writeValueAsString(Map.of("sessionId",sid,"draftId",next)));
+            sql.setString(1,JSON.writeValueAsString(Map.of("sessionId",sid,"draftId",next,"startedAtMs",session.path("startedAtMs").asLong(0))));
             sql.setString(2,project);sql.setString(3,scope);
             if(sql.executeUpdate()!=1) throw new IllegalStateException("CANONICAL_SESSION_MISSING");
         }
@@ -1348,6 +1682,16 @@ final class LivePractice {
                 """)) {
             sql.setString(1,operation);sql.setString(2,project);sql.setString(3,key);
             sql.setString(4,hash);sql.setString(5,JSON.writeValueAsString(response));sql.executeUpdate();
+        }
+    }
+
+    private String syncSummaryOutput(String project,String scope) {
+        try (var c=db.connect()) {
+            var summary=stored(c,project,scope,"canonicalSummary");
+            return summary==null ? "DEFAULT" : ProjectOutputs.sync(db,project,
+                    field(summary,"sessionId"),field(summary,"savepointId"));
+        } catch (SQLException | RuntimeException unavailable) {
+            return "UNAVAILABLE";
         }
     }
 

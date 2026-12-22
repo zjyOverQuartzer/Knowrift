@@ -460,10 +460,11 @@ public final class CoreServer implements AutoCloseable {
         if (segments.length >= 5 && segments[2].equals("projects")) {
             var project = identifier(decode(segments[3]));
             if (segments.length == 5 && segments[4].equals("search")) {
-                only(query, "scopeVersion", "q", "limit");
+                only(query, "scopeVersion", "q", "limit", "mode");
                 var version = number(required(query, "scopeVersion"));
                 int limit = query.containsKey("limit") ? Math.toIntExact(number(query.get("limit"))) : 8;
-                return materials.search(project, version, required(query, "q"), limit);
+                var mode = Materials.SearchMode.valueOf(query.getOrDefault("mode", "KEYWORD_ONLY"));
+                return materials.search(project, version, required(query, "q"), limit, mode);
             }
             if (segments.length == 5 && segments[4].equals("scope")) {
                 only(query, "scopeVersion");

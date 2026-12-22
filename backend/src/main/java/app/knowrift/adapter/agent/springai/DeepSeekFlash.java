@@ -27,14 +27,14 @@ public final class DeepSeekFlash {
         public void connectFailed(URI uri, SocketAddress address, IOException error) { }
     };
     private DeepSeekFlash() { }
+    private static final HttpClient CLIENT = HttpClient.newBuilder().proxy(DIRECT)
+            .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(10)).build();
     public record Reply(String text, int inputTokens, int outputTokens) { }
 
     public static Reply send(String credential, String prompt) throws IOException {
         HttpRequest request = request(credential, prompt);
         try {
-            var client = HttpClient.newBuilder().proxy(DIRECT).followRedirects(HttpClient.Redirect.NEVER)
-                    .connectTimeout(Duration.ofSeconds(10)).build();
-            var response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            var response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() != 200) throw new IOException("HTTP_" + response.statusCode());
             return parse(response.body());
         } catch (InterruptedException e) {
@@ -42,7 +42,7 @@ public final class DeepSeekFlash {
             throw new IOException("Model request interrupted");
         } catch (RuntimeException | IOException e) {
             String code = e.getMessage();
-            if (code != null && code.matches("HTTP_[0-9]{3}")) throw new IOException(code);
+            if (e instanceof InvalidReply || code != null && code.matches("HTTP_[0-9]{3}")) throw new IOException(code);
             throw new IOException(e instanceof javax.net.ssl.SSLException ? "TLS_FAILED" :
                     e instanceof java.net.http.HttpTimeoutException ? "TIMEOUT" :
                     e instanceof java.net.ConnectException ? "CONNECT_FAILED" : "INVALID_OR_MISSING_RESPONSE");
@@ -61,25 +61,34 @@ public final class DeepSeekFlash {
             return HttpRequest.newBuilder(ENDPOINT).timeout(Duration.ofSeconds(60))
                     .header("Authorization", "Bearer " + credential).header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build();
-        } catch (RuntimeException e) { throw new IOException("Invalid model request"); }
+        } catch (RuntimeException e) { throw new IOException("MODEL_REQUEST_BUILD_FAILED"); }
+    }
+
+    private static final class InvalidReply extends IOException {
+        InvalidReply(String code) { super(code); }
     }
 
     static Reply parse(String body) throws IOException {
         try {
             JsonNode root = JSON.readTree(body);
             JsonNode choices = root.path("choices"), usage = root.path("usage");
-            if (!choices.isArray() || choices.size() != 1 || !"stop".equals(choices.get(0).path("finish_reason").stringValue(null)))
-                throw new IOException("Invalid model response");
+            if (!choices.isArray() || choices.size() != 1) throw new InvalidReply("MODEL_CHOICES_INVALID");
+            String finish=choices.get(0).path("finish_reason").stringValue("");
+            if ("length".equals(finish)) throw new InvalidReply("MODEL_OUTPUT_TRUNCATED");
+            if (!"stop".equals(finish)) throw new InvalidReply("MODEL_FINISH_INVALID");
             JsonNode content = choices.get(0).path("message").path("content");
             JsonNode input = usage.path("prompt_tokens"), output = usage.path("completion_tokens");
-            if (!content.isString() || !input.isIntegralNumber() || !output.isIntegralNumber()
+            if (!content.isString() || content.stringValue("").isBlank()) throw new InvalidReply("MODEL_CONTENT_EMPTY");
+            if (!input.isIntegralNumber() || !output.isIntegralNumber()
                     || !input.canConvertToInt() || !output.canConvertToInt() || input.asInt() <= 0 || output.asInt() <= 0
                     || input.asInt() > 16384 || output.asInt() > 512)
-                throw new IOException("Invalid model response");
+                throw new InvalidReply("MODEL_USAGE_INVALID");
             String text = content.stringValue();
-            JsonNode result = JSON.readTree(text);
-            if (result == null || !result.isObject()) throw new IOException("Invalid model response");
+            final JsonNode result;
+            try { result=JSON.readTree(text); }
+            catch (tools.jackson.core.JacksonException invalid) { throw new InvalidReply("MODEL_JSON_INVALID"); }
+            if (result == null || !result.isObject()) throw new InvalidReply("MODEL_JSON_NOT_OBJECT");
             return new Reply(text, input.asInt(), output.asInt());
-        } catch (RuntimeException e) { throw new IOException("Invalid model response"); }
+        } catch (RuntimeException e) { throw new InvalidReply("MODEL_ENVELOPE_INVALID"); }
     }
 }
